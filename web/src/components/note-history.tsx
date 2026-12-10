@@ -50,7 +50,7 @@ export function NoteHistory({ noteId, onClose, onRestore }: {
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !restoring) onClose() }} className="note-history"
-    title="История версий" description="Восстановленная версия станет текущей. Предыдущая останется в истории.">
+    title="История версий" description="Восстановленная версия станет текущей. Хранятся до 20 предыдущих версий заметки в пределах 25 МБ на историю всех заметок владельца.">
     {!history && !error && <p className="field-hint" role="status">Загружаем историю…</p>}
     {history?.versions.length === 0 && <p className="field-hint">У заметки пока нет предыдущих версий.</p>}
     {history && selected && <>

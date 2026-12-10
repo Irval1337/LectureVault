@@ -54,20 +54,25 @@ def generation_limit(error, status=None):
     return None
 
 
+def pinned_target(base, endpoint):
+    url = httpx.URL(base + '/' + endpoint)
+    addresses = [ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(
+        url.host, url.port or (443 if url.scheme == 'https' else 80), type=socket.SOCK_STREAM)]
+    if not addresses:
+        raise OSError('No provider address')
+    if base not in local_bases() and any(not a.is_global or a.is_multicast or a.is_reserved or
+            (a.version == 6 and (a.ipv4_mapped or a.sixtofour or a.teredo or a in ipaddress.ip_network('64:ff9b::/96'))) for a in addresses):
+        fail('API_URL', 'Этот адрес недоступен для публичного API.')
+    address = next((a for a in addresses if a.version == 4), addresses[0])
+    return url.copy_with(host=str(address)), {'Host': url.netloc.decode(), 'Accept-Encoding': 'identity'}, {'sni_hostname': url.host}
+
+
 def request(config, endpoint, payload=None, *, detailed=False, timeout=None):
     base = normalize(config['baseUrl'])
     if endpoint not in ('models', 'chat/completions'):
         raise ValueError('Invalid provider method')
-    url = httpx.URL(base + '/' + endpoint)
     try:
-        addresses = [ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(url.host, url.port or (443 if url.scheme == 'https' else 80), type=socket.SOCK_STREAM)]
-        if not addresses:
-            raise OSError()
-        if base not in local_bases() and any(not a.is_global or a.is_multicast or a.is_reserved or
-                (a.version == 6 and (a.ipv4_mapped or a.sixtofour or a.teredo or a in ipaddress.ip_network('64:ff9b::/96'))) for a in addresses):
-            fail('API_URL', 'Этот адрес недоступен для публичного API.')
-        address = next((a for a in addresses if a.version == 4), addresses[0])
-        headers = {'Host': url.netloc.decode(), 'Accept-Encoding': 'identity'}
+        url, headers, extensions = pinned_target(base, endpoint)
         if config['key'] and (base != ANTHROPIC_BASE or endpoint != 'models'):
             headers['Authorization'] = 'Bearer ' + config['key']
         if base == ANTHROPIC_BASE:
@@ -80,8 +85,8 @@ def request(config, endpoint, payload=None, *, detailed=False, timeout=None):
         output_limit = 8_000_000 if detailed else 2_000_000
         start = time.monotonic()
         with httpx.Client(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(timeout, connect=5)) as client:
-            with client.stream('POST' if payload else 'GET', url.copy_with(host=str(address)), headers=headers,
-                               extensions={'sni_hostname': url.host}, json=payload) as reply:
+            with client.stream('POST' if payload else 'GET', url, headers=headers,
+                               extensions=extensions, json=payload) as reply:
                 if reply.status_code != 200:
                     if payload and reply.status_code in (400, 413, 422):
                         limit = generation_limit(None, reply.status_code)

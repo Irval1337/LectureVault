@@ -20,8 +20,9 @@ import { ActionMenu } from './ui/action-menu'
 import './editor-polish.css'
 import { ArrowLeft, ChevronDown, History, Save } from 'lucide-react'
 import { library, useSession } from '../data/store'
-import { api, ApiError } from '../data/api'
+import { ApiError } from '../data/api'
 import type { Note } from '../data/model'
+import { clearNoteDraft, holdNoteDraft, otherNoteDrafts, readNoteDraft, removeClosedDraft, writeNoteDraft, type DraftLocation, type NoteDraft } from '../data/note-drafts'
 import { downloadText } from '../lib/utils'
 import { Button } from './ui/button'
 import { TabBar } from './ui/tab-bar'
@@ -234,11 +235,14 @@ function CrepeEditor({ initial, noteId, settingsSlot, onChange, onReady, onError
 // An editor reopened during its previous save must initialize against the committed
 // revision and the reconciled browser draft, even if the user switched routes.
 const pendingSaves = new Map<string, Promise<void>>()
+// Duplicated tabs may inherit sessionStorage. A live document owns its writer.
+const draftWriter = crypto.randomUUID()
 type EditorProps = { note: Note; canEdit: boolean; ownsCourse: boolean }
 
 export default function NoteEditor(props: EditorProps) {
   const session = useSession()
-  const draftKey = `lecturevault.note-draft.${session.user?.id}.${props.note.id}`
+  const prefix = `lecturevault.note-draft.${session.user?.id}.${props.note.id}`
+  const draftKey = `${prefix}.${draftWriter}`
   const [pending, setPending] = useState(() => pendingSaves.get(draftKey))
   useEffect(() => {
     let mounted = true
@@ -246,17 +250,27 @@ export default function NoteEditor(props: EditorProps) {
     return () => { mounted = false }
   }, [pending])
   if (pending) return <p className="field-hint" role="status">Завершаем сохранение заметки…</p>
-  return <EditableNote {...props} draftKey={draftKey} />
+  if (!props.canEdit) return <div className="quiet-empty"><h1>Только чтение</h1><p>Попросите владельца категории дать вам права на редактирование.</p><Link to={`/notes/${props.note.id}`}>К заметке</Link></div>
+  return <EditableNote {...props} prefix={prefix} draftKey={draftKey} />
 }
 
-function EditableNote({ note, canEdit, ownsCourse, draftKey: key }: EditorProps & { draftKey: string }) {
-  const [original] = useState(() => {
-    try {
-      const draft = JSON.parse(localStorage.getItem(key) || 'null')
-      if (draft && typeof draft.markdown === 'string' && typeof draft.title === 'string') return draft as { title: string; markdown: string; revision: number }
-    } catch { /* retain the server document */ }
-    return { title: note.title, markdown: note.markdown, revision: note.revision ?? 1 }
-  })
+function EditableNote({ note, canEdit, ownsCourse, prefix, draftKey: key }: EditorProps & { prefix: string; draftKey: string }) {
+  const [original] = useState(() => readNoteDraft(key) ?? { title: note.title, markdown: note.markdown, revision: note.revision ?? 1 })
+  const [copies, setCopies] = useState(() => otherNoteDrafts(prefix, key))
+  const [copyError, setCopyError] = useState('')
+  useEffect(() => {
+    const release = holdNoteDraft(key)
+    const changed = (event: StorageEvent) => {
+      if (event.key === null || event.key === prefix || event.key.startsWith(prefix + '.')) setCopies(otherNoteDrafts(prefix, key))
+    }
+    window.addEventListener('storage', changed)
+    return () => {
+      window.removeEventListener('storage', changed)
+      const pending = pendingSaves.get(key)
+      if (pending) void pending.then(release)
+      else release()
+    }
+  }, [prefix, key])
   const [title, setTitle] = useState(original.title)
   const [markdown, setMarkdown] = useState(original.markdown)
   const [revision, setRevision] = useState(original.revision)
@@ -270,21 +284,21 @@ function EditableNote({ note, canEdit, ownsCourse, draftKey: key }: EditorProps 
   const [failure, setFailure] = useState<{ message: string; code?: string }>({ message: '' })
   const { message: error } = failure
   const setError = (message: string, code?: string) => setFailure({ message, code })
-  const [conflict, setConflict] = useState(false)
+  const [conflict, setConflict] = useState(original.revision !== note.revision)
+  const [mergeBase, setMergeBase] = useState<Note>()
+  const [draftLocation, setDraftLocation] = useState<DraftLocation>('browser')
   const [saved, setSaved] = useState({ title: note.title, markdown: note.markdown })
   // Milkdown's change listener is debounced. Read its current document when
   // saving or switching modes so a quick click never drops the latest edit.
   const readVisual = useRef<(() => string) | undefined>(undefined)
-  const [draftWriter] = useState(() => crypto.randomUUID())
   const savingNow = useRef(false)
   const dirty = title !== saved.title || markdown !== saved.markdown
   const remember = (value = markdown) => {
-    try {
-      if (savingNow.current || title !== saved.title || value !== saved.markdown) {
-        localStorage.setItem(key, JSON.stringify({ title, markdown: value, revision, writer: draftWriter }))
-      }
-      else localStorage.removeItem(key)
-    } catch { setError('Браузер не смог сохранить черновик. Сохраните на сервере или скачайте Markdown перед выходом.') }
+    if (savingNow.current || title !== saved.title || value !== saved.markdown) {
+      setDraftLocation(writeNoteDraft(key, { title, markdown: value, revision, updatedAt: Date.now() }))
+    } else {
+      clearNoteDraft(key); setDraftLocation('browser')
+    }
   }
   const updateMarkdown = (value: string) => { setMarkdown(value); remember(value) }
   useEffect(() => { remember() }, [key, title, markdown, revision, dirty])
@@ -306,34 +320,36 @@ function EditableNote({ note, canEdit, ownsCourse, draftKey: key }: EditorProps 
       try {
         const current = mode === 'visual' ? readVisual.current?.() ?? markdown : markdown
         setMarkdown(current)
-        const result = await library.saveNote(note.id, title.trim(), current, revision)
+        const result = await library.saveNote(note.id, title.trim(), current, mergeBase?.revision ?? revision)
+        setMergeBase(undefined)
         setRevision(result.revision!)
         setTitle(latestTitle => latestTitle === title ? result.title : latestTitle)
         setSaved({ title: result.title, markdown: result.markdown })
         // Navigation and further edits are allowed while the server is saving.
         // Advance only the submitted draft's base revision, retaining subsequent edits.
-        try {
-          const draft = JSON.parse(localStorage.getItem(key) || 'null')
-          if (draft?.revision === revision && draft.writer === draftWriter) {
-            if (draft.title === title && draft.markdown === current) localStorage.removeItem(key)
-            else localStorage.setItem(key, JSON.stringify({ ...draft, revision: result.revision }))
-          }
-        } catch { /* The mounted editor also persists the latest draft. */ }
-      } catch (error) { setError((error as Error).message); setConflict(error instanceof ApiError && error.status === 409) }
+        const draft = readNoteDraft(key)
+        if (draft?.revision === revision) {
+          if (draft.title === title && draft.markdown === current) clearNoteDraft(key)
+          else setDraftLocation(writeNoteDraft(key, { ...draft, revision: result.revision! }))
+        }
+      } catch (error) {
+        setError((error as Error).message)
+        if (error instanceof ApiError && error.status === 409) { setMergeBase(undefined); setConflict(true) }
+      }
     })
   }
   const showSavedVersion = (current: Note) => {
     readVisual.current = undefined
     setReady(false); setTitle(current.title); setMarkdown(current.markdown); setEditorInitial(current.markdown)
-    setRevision(current.revision!); setSaved({ title: current.title, markdown: current.markdown }); setConflict(false); setError('')
+    setRevision(current.revision!); setSaved({ title: current.title, markdown: current.markdown }); setConflict(false); setMergeBase(undefined); setError('')
     setEditorVersion(version => version + 1)
   }
   const resetToCurrent = async () => {
-    if (!window.confirm('Заменить этот черновик сохранённой версией? При необходимости сначала скачайте черновик.')) return
     try {
-      const current = await api<Note>(`/notes/${note.id}`)
-      showSavedVersion(current)
-      setMode('source')
+      const current = await library.loadNote(note.id, true)
+      if (current && window.confirm('Заменить этот черновик сохранённой версией? При необходимости сначала скачайте черновик.')) {
+        showSavedVersion(current); setMode('source')
+      }
     } catch (error) { setError((error as Error).message) }
   }
   const preserveBeforeExit = () => {
@@ -341,15 +357,33 @@ function EditableNote({ note, canEdit, ownsCourse, draftKey: key }: EditorProps 
     remember(current)
     return title !== saved.title || current !== saved.markdown
   }
+  const openDraft = (draft: NoteDraft) => {
+    if (preserveBeforeExit() && !window.confirm('Заменить текущий черновик выбранной копией?')) return
+    readVisual.current = undefined
+    setMode('source'); setReady(false); setTitle(draft.title); setMarkdown(draft.markdown)
+    setEditorInitial(draft.markdown); setRevision(draft.revision)
+    setEditorVersion(version => version + 1)
+    setConflict(draft.revision !== note.revision); setMergeBase(undefined); setError('')
+  }
+  const compareVersions = async () => {
+    try {
+      const current = await library.loadNote(note.id, true)
+      if (!current) return
+      setSaved({ title: current.title, markdown: current.markdown }); setMergeBase(current); setError('')
+    } catch (error) { setError((error as Error).message) }
+  }
+  const removeCopy = async (copyKey: string, draft: NoteDraft) => {
+    if (!window.confirm(`Удалить локальную копию «${draft.title || 'Без названия'}» из браузера?`)) return
+    try { await removeClosedDraft(copyKey, draft); setCopyError('') }
+    catch (error) { setCopyError((error as Error).message) }
+    setCopies(otherNoteDrafts(prefix, key))
+  }
   const restoreVersion = async (version: number, currentRevision: number) => {
     if (!canEdit || savingNow.current) return
     if (preserveBeforeExit() && !window.confirm('Заменить несохранённый черновик выбранной версией?')) return
     await runSave(async () => {
       const restored = await library.restoreNote(note.id, version, currentRevision)
-      try {
-        const draft = JSON.parse(localStorage.getItem(key) || 'null')
-        if (draft?.writer === draftWriter) localStorage.removeItem(key)
-      } catch { /* The mounted editor also reconciles the draft. */ }
+      clearNoteDraft(key)
       showSavedVersion(restored)
       setHistoryOpen(false)
     })
@@ -359,10 +393,70 @@ function EditableNote({ note, canEdit, ownsCourse, draftKey: key }: EditorProps 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void latest.current.save() } }
     const beforeUnload = (event: BeforeUnloadEvent) => { if (latest.current.preserveBeforeExit()) event.preventDefault() }
+    const persist = () => { latest.current.preserveBeforeExit() }
+    const visibility = () => { if (document.hidden) persist() }
     window.addEventListener('keydown', keydown); window.addEventListener('beforeunload', beforeUnload)
-    return () => { window.removeEventListener('keydown', keydown); window.removeEventListener('beforeunload', beforeUnload) }
+    window.addEventListener('pagehide', persist); document.addEventListener('visibilitychange', visibility)
+    return () => {
+      persist()
+      window.removeEventListener('keydown', keydown); window.removeEventListener('beforeunload', beforeUnload)
+      window.removeEventListener('pagehide', persist); document.removeEventListener('visibilitychange', visibility)
+    }
   }, [])
-  if (!canEdit) return <div className="quiet-empty"><h1>Только чтение</h1><p>Попросите владельца категории дать вам права на редактирование.</p><Link to={`/notes/${note.id}`}>К заметке</Link></div>
   const headingMatchesTitle = markdown.trimStart().split('\n', 1)[0]?.replace(/^#\s+/, '').trim() === title.trim() && markdown.trimStart().startsWith('# ')
-  return <section className={`note-editor${headingMatchesTitle ? ' has-document-title' : ''}`}><div className="editor-controls"><Link className="editor-back" to={`/notes/${note.id}`}><ArrowLeft size={15} />Чтение</Link><span role="status">{saving ? 'Сохраняем…' : dirty ? 'Черновик' : 'Сохранено на сервере'}</span><div className="editor-settings-slot" ref={setSettingsSlot}/><Button variant="ghost" size="sm" disabled={saving} onClick={() => setHistoryOpen(true)}><History size={15} />История версий</Button><Button size="sm" disabled={saving || !ready} onClick={() => void save()}><Save size={15} />Сохранить</Button></div>{historyOpen && <NoteHistory noteId={note.id} onClose={() => setHistoryOpen(false)} onRestore={restoreVersion} />}<label htmlFor="editor-title" className="sr-only">Название заметки</label><input id="editor-title" className="editor-title" placeholder="Название заметки" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} />{error && <div className="editor-error" role="alert"><p>{error}</p>{failure.code === "STORAGE_QUOTA" && ownsCourse && <Link className="inline-action" to={"/settings?course=" + note.courseId + "#storage"} state={{ fromNote: note.id }}>Открыть хранилище</Link>}<Button variant="outline" size="sm" onClick={() => downloadText(markdown, `${title || 'Черновик'}.md`)}>Скачать черновик</Button>{conflict && <Button variant="outline" size="sm" onClick={() => void resetToCurrent()}>Загрузить актуальную версию</Button>}</div>}{!ready && <p role="status" className="field-hint">Открываем редактор…</p>}<TabBar label="Режим редактора" panelId="note-editor-panel" value={mode} onValueChange={value => { if (value === mode) return; const current = mode === 'visual' ? readVisual.current?.() ?? markdown : markdown; setMarkdown(current); setEditorInitial(current); readVisual.current = undefined; setMode(value); setReady(false) }} items={[{ value: 'visual', label: 'Визуально' }, { value: 'source', label: 'Markdown' }]} /><div id="note-editor-panel" role="tabpanel" aria-labelledby={`note-editor-panel-${mode}-tab`}>{mode === 'visual' ? <CrepeEditor settingsSlot={settingsSlot} key={editorVersion} initial={editorInitial} noteId={note.id} onChange={updateMarkdown} onReady={read => { readVisual.current = read; setReady(true) }} onError={setError} /> : <SourceEditor key={editorVersion} initial={editorInitial} onChange={updateMarkdown} onReady={() => setReady(true)} />}</div></section>
+  const message = [
+    error || (conflict && !mergeBase ? 'На сервере уже есть более новая версия заметки.' : ''),
+    draftLocation === 'tab' ? 'Постоянное хранилище браузера недоступно. Черновик останется в этой вкладке до закрытия или перезагрузки. Сохраните его на сервере или скачайте Markdown.' : '',
+    draftLocation === 'editor' ? 'Временная память вкладки заполнена. Сохраните заметку на сервере или скачайте Markdown перед выходом из редактора.' : '',
+  ].filter(Boolean).join(' ')
+  const saveStatus = saving ? 'Сохраняем на сервере…' : dirty
+    ? draftLocation === 'browser' ? 'Черновик сохранён в этом браузере' : draftLocation === 'tab' ? 'Черновик только в этой вкладке' : 'Черновик только в редакторе'
+    : 'Сохранено на сервере'
+  return <section className={`note-editor${headingMatchesTitle ? ' has-document-title' : ''}`}>
+    <div className="editor-controls">
+      <Link className="editor-back" to={`/notes/${note.id}`}><ArrowLeft size={15} />Чтение</Link>
+      <span role="status">{saveStatus}</span>
+      <div className="editor-settings-slot" ref={setSettingsSlot}/>
+      <Button variant="ghost" size="sm" disabled={saving} onClick={() => setHistoryOpen(true)}><History size={15} />История версий</Button>
+      <Button size="sm" disabled={saving || !ready} onClick={() => void save()}><Save size={15} />{mergeBase ? 'Сохранить объединённый текст' : 'Сохранить'}</Button>
+    </div>
+    {historyOpen && <NoteHistory noteId={note.id} onClose={() => setHistoryOpen(false)} onRestore={restoreVersion} />}
+    {copies.length > 0 && <details className="editor-draft-copies">
+      <summary>Локальные черновики ({copies.length})</summary>
+      <p className="field-hint">Эти копии остались в браузере. Открытая копия появится в редакторе и будет сохранена на сервере по кнопке «Сохранить».</p>
+      <ul>{copies.map(({ key: copyKey, draft }) => <li key={copyKey}>
+        <strong>{draft.title || 'Без названия'}</strong>
+        <span className="field-hint">Версия {draft.revision}{draft.updatedAt ? ' · ' + new Date(draft.updatedAt).toLocaleString('ru-RU') : ''}</span>
+        {draft.markdown && <p>{draft.markdown.slice(0, 100)}</p>}
+        <Button size="sm" variant="outline" disabled={saving} onClick={() => openDraft(draft)}>Открыть копию</Button>
+        {copyKey !== prefix && navigator.locks && <Button size="sm" variant="ghost" disabled={saving} onClick={() => void removeCopy(copyKey, draft)}>Удалить копию</Button>}
+      </li>)}</ul>
+      {copyError && <p className="field-error" role="alert">{copyError}</p>}
+    </details>}
+    <label htmlFor="editor-title" className="sr-only">Название заметки</label>
+    <input id="editor-title" className="editor-title" placeholder="Название заметки" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} />
+    {message && <div className="editor-error" role="alert">
+      <p>{message}</p>
+      {failure.code === 'STORAGE_QUOTA' && ownsCourse && <Link className="inline-action" to={'/settings?course=' + note.courseId + '#storage'} state={{ fromNote: note.id }}>Открыть хранилище</Link>}
+      <Button variant="outline" size="sm" onClick={() => downloadText(readVisual.current?.() ?? markdown, `${title || 'Черновик'}.md`)}>Скачать черновик</Button>
+      {conflict && <Button variant="outline" size="sm" onClick={() => void compareVersions()}>Сравнить с серверной версией</Button>}
+      {conflict && <Button variant="outline" size="sm" onClick={() => void resetToCurrent()}>Загрузить актуальную версию</Button>}
+    </div>}
+    {mergeBase && <section className="editor-merge">
+      <h2>Версия на сервере · {mergeBase.revision}</h2><strong>{mergeBase.title}</strong>
+      <textarea readOnly aria-label="Markdown на сервере" value={mergeBase.markdown} rows={6}/>
+      <p className="field-hint">Перенесите нужные изменения в свой черновик. Кнопка «Сохранить объединённый текст» отправит его как следующую версию.</p>
+    </section>}
+    {!ready && <p role="status" className="field-hint">Открываем редактор…</p>}
+    <TabBar label="Режим редактора" panelId="note-editor-panel" value={mode} onValueChange={value => {
+      if (value === mode) return
+      const current = mode === 'visual' ? readVisual.current?.() ?? markdown : markdown
+      setMarkdown(current); setEditorInitial(current); readVisual.current = undefined; setMode(value); setReady(false)
+    }} items={[{ value: 'visual', label: 'Визуально' }, { value: 'source', label: 'Markdown' }]} />
+    <div id="note-editor-panel" role="tabpanel" aria-labelledby={`note-editor-panel-${mode}-tab`}>
+      {mode === 'visual' ? <CrepeEditor settingsSlot={settingsSlot} key={editorVersion} initial={editorInitial} noteId={note.id} onChange={updateMarkdown}
+        onReady={read => { readVisual.current = read; setReady(true) }} onError={setError} />
+        : <SourceEditor key={editorVersion} initial={editorInitial} onChange={updateMarkdown} onReady={() => setReady(true)} />}
+    </div>
+  </section>
 }

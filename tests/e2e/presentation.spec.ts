@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, expect, signIn, createCourse, headers, capture } from './fixtures'
 
-test('a PDF draft has one remove action and can be attached again after removal', async ({ page, accounts }) => {
+test('a PDF draft distinguishes a live attachment from a filename restored after reload', async ({ page, accounts }) => {
   await signIn(page, accounts.author)
   const course = await createCourse(page.request, 'Презентации')
   await page.goto('/new?course=' + course)
@@ -24,18 +24,20 @@ test('a PDF draft has one remove action and can be attached again after removal'
   await capture(page, 'presentation-attachment-mobile')
 
   await page.reload()
-  await expect(chip).toHaveText(original.name)
-  await expect(chip.getByRole('button')).toHaveCount(1)
-  await expect(attach).toHaveCount(0)
+  await expect(chip).toHaveCount(0)
+  await expect(page.getByText('Презентацию «Слайды.pdf» нужно выбрать заново', { exact: false })).toBeVisible()
+  await expect(attach).toBeVisible()
   await page.getByRole('button', { name: 'Создать конспект', exact: true }).click()
   await expect(page.locator('#pdf-error')).toContainText('Файл презентации недоступен')
-  await chip.getByRole('button', { name: 'Убрать PDF' }).click()
-  await expect(page.locator('#pdf-error')).toHaveCount(0)
   await expect(page.getByLabel('Иллюстрации в тексте')).toHaveCount(0)
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), attach.click()])
   await chooser.setFiles({ ...original, name: 'Новые слайды.pdf' })
   await expect(chip).toHaveText('Новые слайды.pdf')
+  await expect(page.locator('#pdf-error')).toHaveCount(0)
   await expect(page.getByLabel('Иллюстрации в тексте')).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: 'Продолжить без PDF' }).click()
+  await expect(page.locator('#missing-pdf')).toHaveCount(0)
 })
 
 test('video and dropped slides reach Whisper, the compatible API, Markdown and a private paginated reader', async ({ page, accounts, browser }) => {

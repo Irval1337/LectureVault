@@ -7,7 +7,7 @@ export type UploadNotice = { name: string } & (
   { status: 'uploading'; percent: number } |
   { status: 'submitting'; uploaded: boolean } |
   { status: 'queued'; jobId: string } |
-  { status: 'failed'; message: string; formUrl: string }
+  { status: 'failed'; message: string; formUrl: string; checkQueue?: boolean }
 )
 
 export function UploadPopup({ notice, dismiss }: { notice: UploadNotice; dismiss: () => void }) {
@@ -33,6 +33,7 @@ export function UploadPopup({ notice, dismiss }: { notice: UploadNotice; dismiss
       {notice.status === 'failed' && location.pathname + location.search !== notice.formUrl && <Button asChild size="sm" variant="outline">
         <Link to={notice.formUrl} onClick={dismiss}>Вернуться к форме<ArrowRight size={14}/></Link>
       </Button>}
+      {notice.status === 'failed' && notice.checkQueue && <Button asChild size="sm" variant="outline"><Link to="/queue" onClick={dismiss}>Проверить очередь</Link></Button>}
     </div>
     {settled && <button type="button" className="upload-popup-close icon-action" aria-label="Закрыть уведомление" onClick={dismiss}><X size={16}/></button>}
   </aside>

@@ -1,4 +1,5 @@
 """Course-owned asset references and shared immutable media bytes."""
+import base64
 import hashlib
 import json
 import logging
@@ -6,11 +7,14 @@ import os
 import re
 import tempfile
 import threading
+import time
+import wave
 from pathlib import Path
 from typing import NamedTuple
 
-from .db import connect, now, uid
-from .transcript import AUDIO_NORMALIZATION_TIMEOUT, SPEECH_RECOGNITION_TIMEOUT, clean_transcript
+from .db import connect, note_asset_reference, now, uid
+from .transcript import (AUDIO_NORMALIZATION_TIMEOUT, SPEECH_RECOGNITION_TIMEOUT, STT_CHUNK_TIMEOUT,
+                         clean_transcript, pcm_fingerprint, wav_chunks, write_progress)
 
 MAX_CACHE_BYTES = 64 * 1024 * 1024
 MAX_CACHE_ENTRIES = 2048
@@ -231,11 +235,12 @@ def set_job_transcript(db, job_id, asset_id, source_digest, reused):
         '$.transcriptReused',json(?)) WHERE id=?""", (asset_id, source_digest, json.dumps(reused), job_id))
 
 
-def transcript_actor(db, job, *, existing=False):
+def transcript_actor(db, job, *, existing=False, external_settings=None):
     from .worker import JobError, JobStopped, check_active
-    row = db.execute("""SELECT j.created_by,j.status,u.disabled,
+    row = db.execute("""SELECT j.created_by,j.status,j.payload,u.disabled,u.email AS owner_email,sender.email AS sender_email,
         json_extract(j.payload,'$.videoArchive') AS archive
         FROM jobs j JOIN courses c ON c.id=j.course_id JOIN users u ON u.id=c.owner_id
+        LEFT JOIN users sender ON sender.id=j.created_by
         WHERE j.id=? AND j.course_id=?""", (job['id'], job['courseId'])).fetchone()
     if not row:
         raise JobStopped()
@@ -245,6 +250,15 @@ def transcript_actor(db, job, *, existing=False):
             raise JobError('ACCESS_REVOKED', 'Права на запись в категорию отозваны.')
     elif not (existing and row['status'] == job.get('status') and row['status'] in ('ready', 'failed', 'cancelled')):
         check_active(db, job['id'])
+    if external_settings:
+        archive = row['archive'] == 'processing'
+        email = row['owner_email'] if archive else row['sender_email']
+        payload = json.loads(row['payload'])
+        if (payload.get('archiveSttProvider' if archive else 'sttProvider') != external_settings.stt_provider or
+                payload.get('archiveSttDestination' if archive else 'sttDestination') != external_settings.stt_destination):
+            raise JobError('STT_CHANGED', 'Сервис распознавания изменился. Для отправки аудио повторите задание.')
+        if not email or not external_settings.transcription_allowed(email):
+            raise JobError('STT_FORBIDDEN', 'Для этого пользователя внешнее распознавание отключено.')
     return row['created_by']
 
 
@@ -311,7 +325,7 @@ def store_recognition(settings, job, source_digest, language, text, key):
     from .worker import JobError
     encoded = text.encode('utf-8')
     if len(text.strip()) < 10:
-        raise JobError('NO_SPEECH', 'Whisper не обнаружил достаточно речи. Проверьте звуковую дорожку.')
+        raise JobError('NO_SPEECH', 'Недостаточно распознанной речи. Проверьте звуковую дорожку.')
     if len(text) > MAX_TRANSCRIPT_CHARS or len(encoded) > MAX_TRANSCRIPT_BYTES:
         raise JobError('TRANSCRIPT_LIMIT', 'Расшифровка слишком большая.')
     digest = hashlib.sha256(encoded).hexdigest()
@@ -334,10 +348,10 @@ def job_video(settings, job):
         asset = db.execute("""SELECT path,sha256 FROM assets WHERE id=? AND job_id=? AND course_id=?
             AND mime LIKE 'video/%'""", (job.get('sourceAssetId'), job['id'], job['courseId'])).fetchone()
     if not asset and (job.get('sourceAssetId') or not job.get('videoPath')):
-        raise JobError('FILE_MISSING', 'Исходное видео недоступно. Добавьте его в новое задание.')
+        raise JobError('SOURCE_MISSING', 'Исходное видео недоступно. Для повторной попытки выберите видеофайл.')
     path = Path(asset['path']) if asset else settings.jobs / job['id'] / job['videoPath']
     if not regular_upload(path, settings.jobs) or path.parent.parent != settings.jobs:
-        raise JobError('FILE_MISSING', 'Исходное видео недоступно. Добавьте его в новое задание.')
+        raise JobError('SOURCE_MISSING', 'Исходное видео недоступно. Для повторной попытки выберите видеофайл.')
     digest = asset['sha256'] if asset else job.get('sourceSha256')
     if not digest:
         with path.open('rb') as stream:
@@ -363,12 +377,53 @@ def discard_prepared_audio(settings, job_id):
             path.unlink(missing_ok=True)
 
 
+def remote_transcript(settings, rpc, job, endpoint, digest, language):
+    from .worker import JobError
+    directory = settings.jobs / job['id']
+    path = directory / 'recognition.wav'
+    if not regular_upload(path, settings.jobs):
+        raise JobError('FILE_MISSING', 'Подготовленная звуковая дорожка недоступна.')
+    parts = []
+    length = 0
+    deadline = time.monotonic() + SPEECH_RECOGNITION_TIMEOUT
+    try:
+        with wave.open(str(path), 'rb') as stream:
+            if pcm_fingerprint(stream)[0] != digest:
+                raise JobError('AUDIO_CHANGED', 'Подготовленная звуковая дорожка изменилась.')
+            stream.rewind()
+            write_progress(directory, 0)
+            for wav, percent in wav_chunks(stream):
+                with connect(settings) as db:
+                    transcript_actor(db, job, external_settings=settings)
+                if time.monotonic() >= deadline:
+                    raise JobError('STT_TIMEOUT', 'Истекло время распознавания записи.')
+                result = rpc(settings, settings.providers_url, '/speech/transcribe', {
+                    'audio': base64.b64encode(wav).decode('ascii'), 'language': language, 'profile': endpoint.identity,
+                }, timeout=STT_CHUNK_TIMEOUT + 30)
+                text = result.get('text')
+                if not isinstance(text, str):
+                    raise JobError('STT_RESPONSE', 'Сервис распознавания вернул некорректный ответ.')
+                if text.strip():
+                    length += len(text) + bool(parts)
+                    if length > MAX_TRANSCRIPT_CHARS:
+                        raise JobError('TRANSCRIPT_LIMIT', 'Расшифровка слишком большая.')
+                    parts.append(text.strip())
+                write_progress(directory, percent)
+    except (OSError, EOFError, ValueError, wave.Error):
+        raise JobError('INVALID_AUDIO', 'Не удалось прочитать подготовленную звуковую дорожку.') from None
+    return '\n'.join(parts)
+
+
 def prepare_transcript(settings, rpc, job, *, mark_reused=True):
     from .worker import JobError
     existing = existing_job_transcript(settings, job, mark_reused=mark_reused)
     if existing:
         text, source_digest = existing
     else:
+        archiving = job.get('videoArchive') in ('queued', 'processing')
+        existing_only = job.get('archiveExistingOnly') if archiving else job.get('sttProvider', 'local') is None
+        if existing_only:
+            raise JobError('SOURCE_MISSING', 'Сохранённая расшифровка недоступна. Для распознавания нужен явный повтор.')
         language = job.get('language')
         if language not in ('ru', 'en', 'auto'):
             language = 'ru'
@@ -376,13 +431,23 @@ def prepare_transcript(settings, rpc, job, *, mark_reused=True):
             transcript_actor(db, job)
         video, source_digest = job_video(settings, job)
         body = {'jobId': job['id'], 'video': video.name, 'sourceJobId': video.parent.name, 'language': language}
+        endpoint = settings.stt_endpoint
+        if endpoint:
+            body['externalSpeech'] = True
         try:
             result = rpc(settings, settings.media_url, '/transcribe', {**body, 'prepareAudio': True},
                          timeout=AUDIO_NORMALIZATION_TIMEOUT + 120)
             key = recognition_key(result, language)
+            if endpoint:
+                if not key:
+                    raise JobError('INVALID_AUDIO', 'Обновите обработчик аудио на сервере.')
+                engine = hashlib.sha256((key[2] + endpoint.identity).encode()).hexdigest()
+                key = (key[0], language, engine)
             text = reuse_recognition(settings, job, source_digest, key) if key else None
             if text is None:
-                if key:
+                if endpoint:
+                    result = {'text': remote_transcript(settings, rpc, job, endpoint, key[0], language)}
+                elif key:
                     result = rpc(settings, settings.media_url, '/transcribe',
                                  {**body, 'preparedAudio': key[0]}, timeout=SPEECH_RECOGNITION_TIMEOUT + 60)
                     actual_key = recognition_key(result, language)
@@ -395,6 +460,11 @@ def prepare_transcript(settings, rpc, job, *, mark_reused=True):
             discard_prepared_audio(settings, job['id'])
     with connect(settings) as db:
         db.execute('BEGIN IMMEDIATE')
+        # A note may have acquired a link while a retained video was being transcribed.
+        archive = db.execute("SELECT json_extract(payload,'$.videoArchive') FROM jobs WHERE id=?", (job['id'],)).fetchone()
+        if (archive and archive[0] == 'processing' and job.get('sourceAssetId')
+                and note_asset_reference(db, job['courseId'], job['sourceAssetId'])):
+            raise JobError('VIDEO_IN_USE', 'Видео связано с конспектом или его предыдущей версией.')
         discard_job_video(db, settings, {**job, 'sourceSha256': source_digest})
     return text
 

@@ -33,6 +33,9 @@ backups/
 auth.json
 credentials.json
 
+# Local review notes
+/bruh/
+
 # Python / tests
 .pytest_cache/
 .mypy_cache/

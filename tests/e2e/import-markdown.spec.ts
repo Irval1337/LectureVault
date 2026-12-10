@@ -10,7 +10,7 @@ test('import selected Markdown files into a subcategory with preview, recovery a
   await page.getByRole('dialog').getByRole('button', { name: 'Импортировать Markdown' }).click()
   await expect(page.getByLabel('Куда сохранить')).toHaveValue(course + '/Семинары')
 
-  const source = '# Планировщик\r\n\r\n## Алгоритмы\r\n\r\n![Схема](./scheme.png)\r\n'
+  const source = '# Планировщик\r\n\r\n## Алгоритмы\r\n\r\n![Схема](./scheme.png)\r\n\r\n![Внешний рисунок][fig]\r\n\r\n[fig]: https://example.org/diagram.png\r\n'
   const upload = page.locator('input[type=file][accept=".md,.markdown"]')
   await upload.setInputFiles([
     { name: '01-scheduler.md', mimeType: 'text/markdown', buffer: Buffer.from(source) },
@@ -21,6 +21,7 @@ test('import selected Markdown files into a subcategory with preview, recovery a
   await expect(page.getByLabel('Название заметки')).toHaveValue('Планировщик')
   await expect(page.getByRole('region', { name: 'Текст заметки' }).getByRole('heading', { name: 'Алгоритмы' })).toBeVisible()
   await expect(page.getByText('В тексте есть локальные ссылки.', { exact: false })).toBeVisible()
+  await expect(page.getByText('Ридер скрывает внешние изображения.', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: 'Потоки.markdown', exact: true }).click()
   await expect(page.getByLabel('Название заметки')).toHaveValue('Потоки')
   await page.getByLabel('Название заметки').fill('Стеки потоков')
@@ -52,7 +53,13 @@ test('import selected Markdown files into a subcategory with preview, recovery a
 test('import from an empty library after dropping a file and creating a destination', async ({ page }) => {
   const account = await createAccount(page.request, 'Пользователь импорта')
   await signIn(page, account)
+  await expect(page).toHaveTitle('Библиотека · LectureVault')
   await page.getByRole('link', { name: 'Импортировать Markdown' }).click()
+  await expect(page).toHaveTitle('Импорт Markdown · LectureVault')
+  await page.goBack()
+  await expect(page).toHaveTitle('Библиотека · LectureVault')
+  await page.goForward()
+  await expect(page).toHaveTitle('Импорт Markdown · LectureVault')
   const dropzone = page.getByRole('button', { name: 'Выберите или перетащите Markdown-файлы', exact: false })
   const transfer = await page.evaluateHandle(() => {
     const data = new DataTransfer()

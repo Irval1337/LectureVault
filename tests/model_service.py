@@ -1,10 +1,14 @@
 """Offline OpenAI-compatible service for the disposable browser test project."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
+import io
 import json
 import time
+import wave
 from threading import Barrier, BrokenBarrierError
 
 concurrent_requests = Barrier(2)
+SPEECH_TEXT = 'Тестовая расшифровка получена через аудио API.'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -22,6 +26,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send({'data': [{'id': 'local-study:v2'}, {'id': 'local-small:v1'}]})
 
     def do_POST(self):
+        if self.path == '/v1/audio/transcriptions':
+            if self.headers.get('Authorization') != 'Bearer synthetic-speech-key':
+                return self.send_error(401)
+            body = json.loads(self.rfile.read(int(self.headers['content-length'])))
+            if (body.get('model') != 'openai/whisper-large-v3' or body.get('language') != 'ru'
+                    or body.get('input_audio', {}).get('format') != 'wav'):
+                return self.send_error(400)
+            with wave.open(io.BytesIO(base64.b64decode(body['input_audio']['data'], validate=True))) as audio:
+                if audio.getframerate() != 16000 or audio.getnchannels() != 1 or audio.getnframes() < 1000:
+                    return self.send_error(400)
+            return self.send({'text': SPEECH_TEXT, 'usage': {'seconds': 2}})
         if self.path != '/v1/chat/completions':
             return self.send_error(404)
         payload = json.loads(self.rfile.read(int(self.headers['content-length'])))
@@ -31,6 +46,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         if not source['transcript'] or payload['model'] != 'local-study:v2':
             return self.send_error(400)
+        if source['title'] == 'HTTPS STT':
+            if source['transcript'] != SPEECH_TEXT:
+                return self.send_error(400)
+            return self.send({'choices': [{'message': {'content': '## Проверка\n\n' + SPEECH_TEXT}, 'finish_reason': 'stop'}]})
         if source['title'].startswith('Параллельная проверка'):
             try:
                 concurrent_requests.wait(timeout=20)

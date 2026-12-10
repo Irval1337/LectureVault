@@ -1,6 +1,10 @@
 """Run browser acceptance against a disposable Compose project, never user volumes."""
+import hashlib
+import ipaddress
+import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -16,15 +20,51 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def test_networks(directory, project, names):
+    """Reserve small bridges for this test project, including on crowded Docker hosts."""
+    ids = subprocess.check_output(['docker', 'network', 'ls', '-q'], text=True).split()
+    subnets = subprocess.run(['docker', 'network', 'inspect', '-f',
+                              '{{range .IPAM.Config}}{{println .Subnet}}{{end}}', *ids],
+                             capture_output=True, text=True, check=True).stdout.split()
+    if shutil.which('ip'):
+        routes = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route'], text=True))
+        subnets.extend(r['dst'] for r in routes if r.get('dst') not in (None, 'default', '0.0.0.0/0'))
+    occupied = [ipaddress.ip_network(value, strict=False) for value in subnets if ':' not in value]
+    seed = int.from_bytes(hashlib.sha256(project.encode()).digest()[:4])
+    for pool in map(ipaddress.ip_network, ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']):
+        if any(pool.subnet_of(network) for network in occupied):
+            continue
+        count = pool.num_addresses // 256
+        for offset in range(count):
+            start = int(pool.network_address) + (seed + offset) % count * 256
+            block = ipaddress.ip_network((start, 24))
+            if any(block.overlaps(network) for network in occupied):
+                continue
+            bridges = {name: {'ipam': {'config': [{'subnet': str(subnet)}]}}
+                       for name, subnet in zip(names, block.subnets(new_prefix=28))}
+            path = directory / 'compose-networks.json'
+            path.write_text(json.dumps({'networks': bridges}))
+            return path
+    raise RuntimeError('No free private IPv4 range for the disposable test networks')
+
+
 def main():
     if os.environ.get('TEST_BASE_URL'):
         return subprocess.call(['npx', 'playwright', 'test', *sys.argv[1:]], cwd=ROOT)
     project = f'lecturevault-tests-{os.getpid()}'
     port, mail_port = free_port(), free_port()
-    env = {**os.environ, 'LECTUREVAULT_PORT': str(port), 'LECTUREVAULT_MAIL_PORT': str(mail_port), 'LV_MAILPIT_URL': f'http://127.0.0.1:{mail_port}', 'LV_PUBLIC_URL': f'http://127.0.0.1:{port}', 'LV_ENV': 'test', 'LV_MOCK_SECONDS': '4', 'TEST_BASE_URL': f'http://127.0.0.1:{port}', 'LV_E2E_ISOLATED': '1'}
-    command = ['docker', 'compose', '-p', project, '-f', 'compose.yaml', '-f', 'tests/compose.models.yaml']
-    log = ROOT / 'test-results' / 'compose.log'
-    log.parent.mkdir(exist_ok=True)
+    origin = f'http://127.0.0.1:{port}'
+    env = {**os.environ, 'LECTUREVAULT_PORT': str(port), 'LECTUREVAULT_MAIL_PORT': str(mail_port),
+           'LV_MAILPIT_URL': f'http://127.0.0.1:{mail_port}', 'LV_PUBLIC_URL': origin, 'TEST_BASE_URL': origin,
+           'LV_ENV': 'test', 'LV_MOCK_SECONDS': '4', 'LV_E2E_ISOLATED': '1', 'LV_STT_PROVIDER': 'local',
+           'LV_SMTP_HOST': 'mailpit', 'LV_SMTP_PORT': '1025', 'LV_SMTP_TLS': 'none', 'LV_SMTP_USER': '',
+           'LV_SMTP_PASSWORD_FILE': '', 'LV_MAIL_FROM': 'LectureVault <noreply@localhost>', 'COMPOSE_BAKE': 'false'}
+    directory = ROOT / 'test-results' / project
+    directory.mkdir(parents=True, exist_ok=True)
+    networks = test_networks(directory, project, ['private', 'accounts', 'processing', 'frontend', 'mail', 'provider-egress'])
+    command = ['docker', 'compose', '--env-file', '/dev/null', '-p', project, '-f', 'compose.yaml',
+               '-f', 'tests/compose.models.yaml', '-f', str(networks)]
+    log = directory / 'compose.log'
     try:
         with log.open('w') as output:
             subprocess.run([*command, 'up', '-d', '--build', '--wait', '--wait-timeout', '180'], cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, check=True)

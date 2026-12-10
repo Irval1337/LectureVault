@@ -15,12 +15,13 @@ export async function api<T = unknown>(path: string, options: RequestInit = {}):
   return response.json()
 }
 
-export function uploadJob(body: FormData, progress: (percent: number) => void): Promise<{id: string}> {
+export function uploadJob(body: FormData, headers: Record<string, string>, progress: (percent: number) => void): Promise<{id: string}> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest()
     request.open('POST', '/api/jobs')
     request.responseType = 'json'
     request.setRequestHeader('X-LectureVault', '1')
+    for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value)
     request.upload.onprogress = e => { if (e.lengthComputable) progress(Math.floor(100 * e.loaded / e.total)) }
     request.onload = () => {
       if (request.status === 201 && request.response?.id) return resolve(request.response)

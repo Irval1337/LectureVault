@@ -1,14 +1,16 @@
 """Separated non-root media and no-tools Claude services. Never a shell gateway."""
 import base64
+import fcntl
 import hashlib
 import json
 import os
 import re
 from pathlib import Path
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from functools import lru_cache, wraps
 import threading
 import tempfile
+import shutil
 import sys
 import wave
 import time
@@ -25,8 +27,29 @@ WHISPER_MODEL = os.environ.get('WHISPER_MODEL', '/opt/models/ggml-base.bin')
 WHISPER_VAD = '/opt/models/ggml-silero-v5.1.2.bin'
 MAX_TRANSCRIPT_CHARS = 1_000_000
 MAX_TRANSCRIPT_BYTES = MAX_TRANSCRIPT_CHARS * 4
-PCM_SAMPLE_RATE = 16000
-MAX_PCM_FRAMES = transcription.MAX_VIDEO_SECONDS * PCM_SAMPLE_RATE
+PCM_SAMPLE_RATE = transcription.PCM_RATE
+
+
+@contextmanager
+def media_session():
+    # Sweep abandoned scratch only when no other media process is serving this volume.
+    with (JOBS / '.media-runtime.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            for job in JOBS.iterdir():
+                if job.is_symlink() or not re.fullmatch(r'[a-f0-9-]{36}', job.name) or not job.is_dir():
+                    continue
+                for scratch in job.glob('.speech-work-*'):
+                    if not scratch.is_symlink() and scratch.is_dir():
+                        try:
+                            shutil.rmtree(scratch)
+                        except FileNotFoundError:
+                            pass
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        yield
 
 
 @asynccontextmanager
@@ -34,13 +57,17 @@ async def lifespan(_app):
     from .sandbox import abi
     if os.geteuid() == 0 or abi() < 3:
         raise RuntimeError('Non-root Linux Landlock ABI 3 is required')
+    if KIND == 'media':
+        with media_session():
+            yield
+        return
     if KIND == 'providers':
         from .provider import PROFILES, secret_cipher
-        from .sandbox import abi
-        if os.geteuid() == 0 or abi() < 3:
-            raise RuntimeError('Non-root Linux Landlock ABI 3 is required for provider isolation')
         PROFILES.mkdir(parents=True, exist_ok=True, mode=0o700)
         secret_cipher()
+        if os.getenv('LV_STT_PROVIDER', 'local') != 'local':
+            from .speech import configuration
+            configuration()
     yield
 
 app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -107,9 +134,10 @@ def file_fingerprint(path, identity):
 def engine_version(operation):
     # Package metadata covers dynamically linked codecs and Poppler/font updates.
     paths = [__file__, '/var/lib/dpkg/status']
-    if operation == 'speech':
-        paths += ['/usr/bin/ffprobe', '/usr/bin/ffmpeg', '/opt/whisper/bin/whisper-cli',
-                  WHISPER_MODEL, WHISPER_VAD, transcription.__file__]
+    if operation in ('speech', 'pcm'):
+        paths += ['/usr/bin/ffprobe', '/usr/bin/ffmpeg', transcription.__file__]
+        if operation == 'speech':
+            paths += ['/opt/whisper/bin/whisper-cli', WHISPER_MODEL, WHISPER_VAD]
     else:
         paths += ['/usr/bin/pdfinfo', '/usr/bin/pdftotext', '/usr/bin/pdftoppm']
     digest = hashlib.sha256(operation.encode())
@@ -140,6 +168,7 @@ class MediaInput(MediaRequest):
     video: str = Field(max_length=60)
     language: str = 'ru'
     prepareAudio: bool = False
+    externalSpeech: bool = False
     preparedAudio: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
 
 
@@ -151,7 +180,7 @@ def transcribe(body: MediaInput):
     if body.video.endswith('.pdf'):
         fail('INVALID_PATH', 'Некорректный идентификатор видео.')
     directory, video = job_file(body.jobId, body.video, body.sourceJobId)
-    with tempfile.TemporaryDirectory(dir=directory) as temporary:
+    with tempfile.TemporaryDirectory(dir=directory, prefix='.speech-work-') as temporary:
         scratch = Path(temporary)
         audio = scratch / 'audio.wav'
         prepared = directory / 'recognition.wav'
@@ -168,7 +197,7 @@ def transcribe(body: MediaInput):
         duration = normalize_audio(scratch, video, audio)
         if body.prepareAudio:
             digest, _ = pcm_identity(audio)
-            version = engine_version('speech')
+            version = engine_version('pcm' if body.externalSpeech else 'speech')
             os.replace(audio, prepared)
             return {'audioSha256': digest, 'engineVersion': version, 'duration': duration}
         return {'text': recognize(body, scratch, audio), 'duration': duration}
@@ -176,37 +205,36 @@ def transcribe(body: MediaInput):
 
 def normalize_audio(directory, video, audio):
     info = json.loads(run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_entries', 'format=duration', '-of', 'json', str(video)], cwd=directory, timeout=30, read_file=video))
-    duration = float(info.get('format', {}).get('duration', 0))
-    if not 0 < duration <= transcription.MAX_VIDEO_SECONDS:
+    reported = info.get('format', {}).get('duration')
+    duration = None if reported in (None, '', 'N/A') else float(reported)
+    if duration is not None and not 0 < duration <= transcription.MAX_VIDEO_SECONDS:
         fail('DURATION_LIMIT', 'Допустимо видео с длительностью до трёх часов.')
+    # Streaming WebM can omit its duration. Decode one extra second to detect overlong audio,
+    # including recordings whose declared container duration is shorter than the audio.
+    limit = transcription.MAX_VIDEO_SECONDS + 1
     run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-protocol_whitelist', 'file,pipe',
          '-i', str(video), '-map', '0:a:0', '-map_metadata', '-1', '-vn', '-ac', '1', '-ar', str(PCM_SAMPLE_RATE),
-         '-c:a', 'pcm_s16le', '-t', str(transcription.MAX_VIDEO_SECONDS), str(audio)],
+         '-c:a', 'pcm_s16le', '-t', str(limit), str(audio)],
         cwd=directory, timeout=transcription.AUDIO_NORMALIZATION_TIMEOUT, read_file=video,
-        file_size_limit=2 * MAX_PCM_FRAMES + 4096)  # Two bytes per sample plus the WAV header.
-    return duration
+        file_size_limit=2 * PCM_SAMPLE_RATE * limit + 4096)
+    try:
+        with wave.open(str(audio), 'rb') as stream:
+            audio_duration = stream.getnframes() / PCM_SAMPLE_RATE
+    except (wave.Error, EOFError, OSError):
+        fail('INVALID_AUDIO', 'Не удалось прочитать звуковую дорожку.')
+    if not 0 < audio_duration <= transcription.MAX_VIDEO_SECONDS:
+        fail('DURATION_LIMIT', 'Допустимо видео с длительностью до трёх часов.')
+    return duration if duration is not None else audio_duration
 
 
 def pcm_identity(audio):
     if audio.is_symlink() or not audio.is_file():
         fail('INVALID_AUDIO', 'Не удалось подготовить звуковую дорожку.')
-    digest = hashlib.sha256()
     try:
         with wave.open(str(audio), 'rb') as stream:
-            frames = stream.getnframes()
-            if ((stream.getnchannels(), stream.getframerate(), stream.getsampwidth()) != (1, PCM_SAMPLE_RATE, 2)
-                    or not 0 < frames <= MAX_PCM_FRAMES):
-                fail('INVALID_AUDIO', 'Не удалось подготовить звуковую дорожку.')
-            remaining = frames
-            while remaining:
-                chunk = stream.readframes(min(remaining, 32768))
-                if not chunk or len(chunk) % 2:
-                    fail('INVALID_AUDIO', 'Подготовленная звуковая дорожка повреждена.')
-                digest.update(chunk)
-                remaining -= len(chunk) // 2
-    except (wave.Error, EOFError, OSError):
+            return transcription.pcm_fingerprint(stream)
+    except (wave.Error, EOFError, OSError, ValueError):
         fail('INVALID_AUDIO', 'Не удалось прочитать звуковую дорожку.')
-    return digest.hexdigest(), frames / PCM_SAMPLE_RATE
 
 
 def recognize(body, directory, audio):
@@ -215,9 +243,7 @@ def recognize(body, directory, audio):
     language = body.language if body.language in ['ru', 'en', 'auto'] else 'ru'
 
     def progress(percent):
-        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as marker:
-            marker.write(str(percent).encode())
-        os.replace(marker.name, directory.parent / 'recognition.progress')
+        transcription.write_progress(directory.parent, percent)
 
     progress(0)
     run(['/opt/whisper/bin/whisper-cli', '-m', WHISPER_MODEL, '--vad', '--vad-model', WHISPER_VAD,
@@ -337,4 +363,6 @@ def cached_preview(key, render):
 
 if KIND == 'providers':
     from .provider import router
+    from .speech import router as speech_router
     app.include_router(router)
+    app.include_router(speech_router)

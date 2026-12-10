@@ -4,6 +4,7 @@ import fcntl
 import json
 import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 
@@ -78,8 +79,25 @@ def release_temporary_video(settings, job_id):
                 AND json_extract(payload,'$.temporaryVideo')=1""", (job_id,)).fetchone()
             if row:
                 discard_job_video(db, settings, job_json(row))
-    except OSError:
+    except (OSError, sqlite3.Error):
         log.exception('job=%s video cleanup failed', job_id)
+
+
+def collect_finished_media(settings, *, recovering=False):
+    with connect(settings) as db:
+        pending = db.execute("""SELECT id FROM jobs WHERE status IN ('ready','failed','cancelled')
+            AND json_extract(payload,'$.temporaryVideo')=1""").fetchall()
+    for row in pending:
+        release_temporary_video(settings, row['id'])
+    # A media request may finish writing the WAV after its worker timed out or restarted.
+    for audio in settings.jobs.glob('*/recognition.wav'):
+        job_id = audio.parent.name
+        with connect(settings) as db:
+            db.execute('BEGIN IMMEDIATE')
+            active = db.execute("""SELECT 1 FROM jobs WHERE id=? AND (status NOT IN ('ready','failed','cancelled')
+                OR json_extract(payload,'$.videoArchive') IN ('queued','processing'))""", (job_id,)).fetchone()
+            if recovering or not active:
+                discard_prepared_audio(settings, job_id)
 
 
 def visual_materials(settings, job, page_count, provider_url, selection):
@@ -300,16 +318,21 @@ def claim(settings, lane=None):
 
 def recover_interrupted(settings):
     with connect(settings) as db:
-        db.execute("UPDATE jobs SET payload=json_set(payload,'$.failedStage',status),status='failed',completed_at=?,error_code='INTERRUPTED',error='Обработка прервана перезапуском.' WHERE status IN ('acquiring','transcribing','preparing','generating')", (now(),))
+        db.execute("""UPDATE jobs SET payload=json_set(payload,'$.failedStage',status),status='failed',
+            completed_at=?,error_code='INTERRUPTED',error=CASE
+                WHEN json_extract(payload,'$.mode')='real' AND
+                  (status='generating' OR (status='preparing' AND json_extract(payload,'$.supportsImages')=1)
+                   OR (status='transcribing' AND coalesce(json_extract(payload,'$.sttProvider'),'local')<>'local'))
+                THEN 'Обработка прервана перезапуском. Внешний провайдер мог принять запрос. При повторе возможна повторная оплата.'
+                ELSE 'Обработка прервана перезапуском.' END
+            WHERE status IN ('acquiring','transcribing','preparing','generating')""", (now(),))
+        db.execute("""UPDATE jobs SET payload=json_set(payload,'$.videoArchive','failed','$.videoArchiveError',
+            'Обработка прервана. Внешний сервис мог принять запрос. При повторе возможна повторная оплата.')
+            WHERE json_extract(payload,'$.videoArchive')='processing'
+            AND coalesce(json_extract(payload,'$.archiveSttProvider'),'local')<>'local'""")
         db.execute("""UPDATE jobs SET payload=json_set(payload,'$.videoArchive','queued')
             WHERE json_extract(payload,'$.videoArchive')='processing'""")
-        pending_cleanup = db.execute("""SELECT id FROM jobs WHERE status IN ('ready','failed','cancelled')
-            AND json_extract(payload,'$.temporaryVideo')=1""").fetchall()
-        prepared_ids = db.execute('SELECT id FROM jobs').fetchall()
-    for row in pending_cleanup:
-        release_temporary_video(settings, row['id'])
-    for row in prepared_ids:
-        discard_prepared_audio(settings, row['id'])
+    collect_finished_media(settings, recovering=True)
     collect_storage_garbage(settings)
 
 
@@ -361,10 +384,14 @@ def main():
             writing = set()
             prefer_archive = False
             next_cleanup = time.monotonic() + 30
+            next_media_cleanup = time.monotonic() + 900
             while True:
                 if time.monotonic() >= next_cleanup:
                     collect_storage_garbage(settings)
                     next_cleanup = time.monotonic() + 30
+                if time.monotonic() >= next_media_cleanup:
+                    collect_finished_media(settings)
+                    next_media_cleanup = time.monotonic() + 900
                 if recognizing is not None and recognizing.done():
                     recognizing.result()
                     recognizing = None
@@ -383,6 +410,7 @@ def main():
                         recognizing = speech.submit(archive_video, settings, archive)
                 if len(writing) < 2 and (row := claim(settings, 'generation')):
                     writing.add(generation.submit(run_job, settings, row))
+                Path('/tmp/lecturevault-heartbeat').touch()
                 time.sleep(.4)
 
 

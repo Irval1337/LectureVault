@@ -19,7 +19,7 @@ const MAX_REQUEST_BYTES = 6 * 1024 * 1024
 const markdownParser = unified().use(remarkParse)
 const byteCount = new TextEncoder()
 
-type Document = { id: string; name: string; title: string; markdown: string; size: number; hasLocalRefs: boolean }
+type Document = { id: string; name: string; title: string; markdown: string; size: number; hasLocalRefs: boolean; hasExternalImages: boolean }
 type Result = { courseId: string; category: string; label: string; documents: Awaited<ReturnType<typeof library.importMarkdown>> }
 
 async function readMarkdown(file: File): Promise<Document> {
@@ -39,14 +39,22 @@ async function readMarkdown(file: File): Promise<Document> {
     if (node.type === 'image' && node.alt) words.push(node.alt)
   })
   let hasLocalRefs = false
+  const definitions = new Map<string, string>()
+  const imageReferences: string[] = []
+  const externalImage = (url: string) => /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(url)
+  let hasExternalImages = false
   visit(tree, node => {
     if (node.type === 'text' && /!?\[\[[^\]]+\]\]/.test(node.value)) hasLocalRefs = true
+    if (node.type === 'image' && externalImage(node.url)) hasExternalImages = true
+    if (node.type === 'definition') definitions.set(node.identifier, node.url)
+    if (node.type === 'imageReference') imageReferences.push(node.identifier)
     if (node.type !== 'image' && node.type !== 'link' && node.type !== 'definition') return
     if (!/^(?:[a-z][a-z\d+.-]*:|\/\/|#|\/api\/assets\/)/i.test(node.url)) hasLocalRefs = true
   })
+  hasExternalImages ||= imageReferences.some(id => externalImage(definitions.get(id) ?? ''))
   const name = file.name.replace(/\.(md|markdown)$/i, '')
   const title = (words.join('').trim() || name).replace(/\s+/g, ' ').trim() || 'Без названия'
-  return { id: crypto.randomUUID(), name: file.name, title: title.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), markdown, size: file.size, hasLocalRefs }
+  return { id: crypto.randomUUID(), name: file.name, title: title.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), markdown, size: file.size, hasLocalRefs, hasExternalImages }
 }
 
 export default function MarkdownImportPage({ state }: { state: AppState }) {
@@ -109,7 +117,7 @@ export default function MarkdownImportPage({ state }: { state: AppState }) {
         added ??= document
       } catch (cause) { failed.push(`${file.name} · ${(cause as Error).message}`) }
     }
-    if (files.length > MAX_FILES && next.length < MAX_FILES) failed.push('Выберите ещё файлы отдельной группой.')
+    if (files.length > MAX_FILES) failed.push(`Файлы после первых ${MAX_FILES} пропущены. Их можно импортировать отдельно.`)
     setDocuments(next)
     if (!active && added) setSelected(added.id)
     setIssues(failed)
@@ -239,7 +247,8 @@ export default function MarkdownImportPage({ state }: { state: AppState }) {
           <div className="import-article" tabIndex={0} role="region" aria-label="Текст заметки" onClick={event => {
             if ((event.target as Element).closest('a')) event.preventDefault()
           }}><QuartzArticle title="" markdown={active.markdown} preview/></div>
-          {active.hasLocalRefs && <p className="field-hint">В тексте есть локальные ссылки. Они сохранятся в Markdown, а файлы по этим ссылкам нужно прикрепить отдельно.</p>}
+          {active.hasLocalRefs && <p className="field-hint">В тексте есть локальные ссылки. Для связанных заметок обновите адреса после импорта. Изображения загрузите через редактор и замените исходные ссылки.</p>}
+          {active.hasExternalImages && <p className="field-hint">Ридер скрывает внешние изображения. Чтобы показать их в заметке, загрузите изображения через редактор и замените ссылки.</p>}
         </section>
       </div>}
 

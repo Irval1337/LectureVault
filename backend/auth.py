@@ -52,12 +52,15 @@ def throttle(settings, key, limit, seconds):
 
 def consume_limit(db, key, limit, seconds):
     digest = hashlib.sha256(key.encode()).hexdigest()
-    window = now() // (seconds * 1000)
+    stamp = now()
+    window = stamp // (seconds * 1000)
+    expires = (window + 1) * seconds * 1000
     row = db.execute('SELECT * FROM rate_limits WHERE key=?', (digest,)).fetchone()
     if row and row['window'] == window and row['count'] >= limit:
-        raise HTTPException(429, 'Слишком много попыток. Попробуйте позже.', headers={'Retry-After': str(seconds)})
-    db.execute('DELETE FROM rate_limits WHERE expires<?', (now(),))
-    db.execute('INSERT INTO rate_limits VALUES (?,?,1,?) ON CONFLICT(key) DO UPDATE SET window=excluded.window,expires=excluded.expires,count=CASE WHEN window=excluded.window THEN count+1 ELSE 1 END', (digest, window, (window + 1) * seconds * 1000))
+        raise HTTPException(429, 'Слишком много попыток. Попробуйте позже.',
+                            headers={'Retry-After': str((expires - stamp + 999) // 1000)})
+    db.execute('DELETE FROM rate_limits WHERE expires<=?', (stamp,))
+    db.execute('INSERT INTO rate_limits VALUES (?,?,1,?) ON CONFLICT(key) DO UPDATE SET window=excluded.window,expires=excluded.expires,count=CASE WHEN window=excluded.window THEN count+1 ELSE 1 END', (digest, window, expires))
 
 
 def client_key(request):
@@ -112,7 +115,7 @@ def install_auth(app, settings):
             raise HTTPException(401, 'Войдите в аккаунт.')
         digest = hashlib.sha256(token.encode()).hexdigest()
         with connect(settings) as db:
-            row = db.execute('SELECT s.*,u.disabled FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.digest=? AND s.expires>? AND s.last_seen>? AND u.disabled!=1', (digest, now(), now() - 2 * 3600_000)).fetchone()
+            row = db.execute('SELECT s.*,u.email,u.disabled FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.digest=? AND s.expires>? AND s.last_seen>? AND u.disabled!=1', (digest, now(), now() - 2 * 3600_000)).fetchone()
             if not row:
                 raise HTTPException(401, 'Сессия истекла. Войдите снова.')
             if row['disabled'] == 2:

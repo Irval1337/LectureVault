@@ -7,7 +7,7 @@
 - **Web:** React + TypeScript + Vite. Интерфейс библиотеки, регистрации, редактора Milkdown Crepe/CodeMirror и Quartz-ридера. Обращается к серверу по `/api`.
 - **API:** FastAPI (`backend/api.py`, `backend/auth.py`). Управляет сессиями, категориями, документами, загрузками, заданиями и правами доступа.
 - **Хранилище:** SQLite в режиме WAL (`backend/db.py`), папки с вложениями и заданиями в Docker volumes. В рабочем интерфейсе серверная БД, а не `localStorage`, — источник истины для библиотеки.
-- **Worker:** `backend/worker.py`; выполняет стадии генерации и сохраняет результаты. **Media** обрабатывает локальное видео и PDF с помощью ffmpeg, Whisper и Poppler; **Providers** работает с подключенными AI-моделями; **Mailer** отправляет служебные письма (локально — Mailpit).
+- **Worker** управляет очередью и сохраняет расшифровку перед генерацией конспекта. **Media** извлекает звук и разбирает PDF в изоляции. В локальном режиме там работает Whisper. В режиме API worker передаёт фрагменты WAV в **Providers**, который вызывает сервис распознавания по серверному ключу. Отдельное пользовательское подключение пишет конспект. **Mailer** отправляет служебные письма.
 - **Docker Compose:** отдельные контейнеры `web`, `api`, `worker`, `media`, `providers`, `mailer` и локальный `mailpit`. Для публикации подготовлен отдельный HTTPS-overlay, но публичный домен и внешний SMTP не настроены.
 
 ## 2. Основная схема данных (SQLite)
@@ -29,6 +29,7 @@
 | `jobs` | `id` (UUID), `course_id`, `created_by`, `payload`, `status`, `created_at`, `started_at`, `completed_at`, `attempt`, `note_id`, `error`, `error_code` | Очередь генерации. `payload` — JSON с параметрами источника, модели и результата. |
 | `assets` | `id`, `course_id`, `note_id`, `job_id`, `name`, `mime`, `path`, `size`, `sha256` | Метаданные видео, PDF и изображений. Само содержимое — в файловых каталогах Docker volumes. |
 | `media_results` | `course_id`, `digest`, `operation`, `variant`, `version`, `result`, `touched` | Кэш промежуточной обработки видео/PDF, изолированный по корневой категории. |
+| `job_submissions` | `user_id`, `request_key`, `signature`, `job_id` | Связывает повторную отправку той же формы с её заданием при потере HTTP-ответа. |
 | `provider_links` | `user_id` | Состояние подключений провайдера; секреты и CLI-профили сохраняются отдельно от этой таблицы. |
 | `imports` | `user_id`, `digest` | Идемпотентный перенос данных из старого клиентского прототипа. |
 | `mail_outbox` | `id`, `recipient`, `payload`, `created_at`, `sent_at`, `attempts`, `next_attempt`, `claimed_at` | Очередь служебных писем. |
@@ -52,7 +53,7 @@
 - `Job`: `id`, `courseId`, `createdBy`, `status`, `attempt`, `noteId`, параметры источников/генерации и метаданные стадий. Статусы: `queued` → `acquiring` → `transcribing` → `preparing` → `generating` → `ready`; возможны `failed` и `cancelled`.
 - `AppState`: `version`, `courses[]`, `notes[]`, `jobs[]`, `expandedCourses[]`, `readerTheme`. Приложение получает актуальные `courses/notes/jobs` через `/api/state`, содержимое заметки загружается отдельно по `/api/notes/{id}`.
 
-Браузерный `localStorage` служит для **черновиков и настроек**, а не для серверных данных: `lecturevault.ui.<userId>`, `lecturevault.note-draft.<userId>.<noteId>`, `lecturevault.generation-draft.<userId>` и др. Тема также хранится в ключе `lecturevault.theme`. Устаревший `lecturevault.library.v1` используется только как источник **явного** импорта. Cookie сессии недоступна из JavaScript.
+Браузерный `localStorage` служит для **черновиков и настроек**, а не для серверных данных: `lecturevault.ui.<userId>`, `lecturevault.note-draft.<userId>.<noteId>.<writerId>`, `lecturevault.generation-draft.<userId>` и др. Тема также хранится в ключе `lecturevault.theme`. Устаревший `lecturevault.library.v1` используется только как источник **явного** импорта. Cookie сессии недоступна из JavaScript.
 
 ## 4. Сохранение и восстановление
 

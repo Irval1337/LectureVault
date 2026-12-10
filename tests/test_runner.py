@@ -134,18 +134,24 @@ def test_media_failure_removes_temporary_audio(monkeypatch, tmp_path):
 @pytest.mark.parametrize('duration', [10800, 10800.001])
 def test_video_duration_limit_is_three_hours(monkeypatch, tmp_path, duration):
     from runner import server
+    import wave
 
     calls = []
 
     def run(argv, **_kwargs):
         calls.append(argv)
-        return json.dumps({'format': {'duration': duration}}) if argv[0] == 'ffprobe' else ''
+        if argv[0] == 'ffprobe':
+            return json.dumps({'format': {'duration': duration}})
+        with wave.open(argv[-1], 'wb') as sound:
+            sound.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            sound.writeframes(b'\0\0')
+        return ''
 
     monkeypatch.setattr(server, 'run', run)
     video, audio = tmp_path / 'source.mp4', tmp_path / 'audio.wav'
     if duration == 10800:
         assert server.normalize_audio(tmp_path, video, audio) == duration
-        assert calls[1][-3:] == ['-t', '10800', str(audio)]
+        assert calls[1][-3:] == ['-t', '10801', str(audio)]
     else:
         with pytest.raises(HTTPException) as error:
             server.normalize_audio(tmp_path, video, audio)

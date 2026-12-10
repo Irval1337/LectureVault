@@ -1,9 +1,11 @@
 import contextlib
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import time
 import uuid
 
@@ -78,25 +80,37 @@ def run_file_cleanup(db, settings, uncommitted_files=()):
         log.exception('Asset file cleanup failed')
 
 
+def load_or_create_secret(path, generate):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        pass
+    with tempfile.NamedTemporaryFile(dir=path.parent) as staged:
+        staged.write(generate())
+        staged.flush()
+        os.fsync(staged.fileno())
+        try:
+            os.link(staged.name, path)
+        except FileExistsError:
+            pass
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    return path.read_bytes()
+
+
 def initialize(settings: Settings):
     for directory in [settings.data, settings.data / 'assets', settings.jobs / 'blobs', settings.secrets]:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     for scope in ['media', 'providers', 'auth']:
         directory = settings.secrets / scope
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            with (directory / 'runner-key').open('x') as file:
-                file.write(secrets.token_urlsafe(48))
-            (directory / 'runner-key').chmod(0o600)
-        except FileExistsError:
-            pass
+        if not load_or_create_secret(directory / 'runner-key', lambda: secrets.token_urlsafe(48).encode()).strip():
+            raise RuntimeError(f'Empty runner key for {scope}. Restore the secret before starting.')
     from cryptography.fernet import Fernet
-    try:
-        with (settings.secrets / 'auth' / 'encryption-key').open('xb') as key:
-            key.write(Fernet.generate_key())
-        (settings.secrets / 'auth' / 'encryption-key').chmod(0o600)
-    except FileExistsError:
-        pass
+    Fernet(load_or_create_secret(settings.secrets / 'auth' / 'encryption-key', Fernet.generate_key))
     with connect(settings) as db:
         db.execute('PRAGMA journal_mode=WAL')
         db.executescript('''
@@ -109,6 +123,7 @@ def initialize(settings: Settings):
           purpose TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS rate_limits (
           key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL, expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS rate_limit_expiry ON rate_limits(expires);
         CREATE TABLE IF NOT EXISTS mail_outbox (
           id TEXT PRIMARY KEY, recipient TEXT NOT NULL, payload TEXT NOT NULL,
           created_at INTEGER NOT NULL, sent_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
@@ -183,6 +198,11 @@ def initialize(settings: Settings):
         CREATE TABLE IF NOT EXISTS provider_links (user_id TEXT PRIMARY KEY REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS imports (
           user_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(user_id,digest));
+        CREATE TABLE IF NOT EXISTS job_submissions (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          request_key TEXT NOT NULL, signature TEXT NOT NULL,
+          job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id) ON DELETE CASCADE,
+          PRIMARY KEY(user_id, request_key));
         CREATE INDEX IF NOT EXISTS note_course ON notes(course_id);
         CREATE INDEX IF NOT EXISTS job_course ON jobs(course_id);
         CREATE INDEX IF NOT EXISTS job_sender_started ON jobs(created_by,started_at);

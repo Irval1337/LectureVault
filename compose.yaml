@@ -1,6 +1,13 @@
 name: lecturevault-service
 
+x-speech: &speech
+  LV_STT_PROVIDER: ${LV_STT_PROVIDER:-local}
+  LV_STT_BASE_URL: ${LV_STT_BASE_URL:-}
+  LV_STT_MODEL: ${LV_STT_MODEL:-}
+
 x-environment: &environment
+  <<: *speech
+  LV_STT_ALLOWED_EMAILS: ${LV_STT_ALLOWED_EMAILS:-}
   LV_ENV: ${LV_ENV:-development}
   LV_PUBLIC_URL: ${LV_PUBLIC_URL:-http://localhost:5180}
   LV_VERIFY_EMAIL: "1"
@@ -25,6 +32,20 @@ x-app: &app
   cpus: 2
   logging: {driver: json-file, options: {max-size: "5m", max-file: "2"}}
 
+x-loop-health: &loop-health
+  test: ["CMD", "python", "-c", "import os,time; raise SystemExit(time.time() - os.stat('/tmp/lecturevault-heartbeat').st_mtime > 120)"]
+  interval: 15s
+  timeout: 3s
+  retries: 3
+  start_period: 15s
+
+x-runner-health: &runner-health
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)"]
+  interval: 15s
+  timeout: 3s
+  retries: 3
+  start_period: 15s
+
 services:
   web:
     build: {context: ., dockerfile: deploy/Dockerfile.web}
@@ -41,7 +62,7 @@ services:
     pids_limit: 100
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
       interval: 15s
       timeout: 3s
       retries: 3
@@ -59,6 +80,16 @@ services:
       timeout: 3s
       retries: 5
       start_period: 10s
+  operator:
+    <<: *app
+    profiles: [maintenance]
+    environment: *environment
+    entrypoint: ["python", "-m", "backend.manage"]
+    command: ["check-config"]
+    restart: "no"
+    network_mode: none
+    cpus: 1
+    volumes: ["secret-auth:/secrets/auth", "secret-stt:/secrets/stt"]
   worker:
     <<: *app
     environment: *environment
@@ -66,7 +97,11 @@ services:
     volumes: ["data:/data", "jobs:/jobs", "secret-media:/secrets/media:ro", "secret-providers:/secrets/providers:ro"]
     tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
     networks: [processing, accounts]
-    depends_on: {api: {condition: service_healthy}}
+    healthcheck: *loop-health
+    depends_on:
+      api: {condition: service_healthy}
+      media: {condition: service_healthy}
+      providers: {condition: service_healthy}
   mailer:
     <<: *app
     environment: *environment
@@ -75,18 +110,22 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
     networks: [private, mail]
     mem_limit: 256m
+    healthcheck: *loop-health
     depends_on: {api: {condition: service_healthy}}
   media:
     <<: *app
-    build: {context: ., dockerfile: deploy/Dockerfile.api, target: media}
+    build: {context: ., dockerfile: deploy/Dockerfile.api, target: "media-${LV_STT_PROVIDER:-local}"}
     volumes: ["jobs:/jobs", "secret-media:/secrets:ro"]
     tmpfs: ["/tmp:rw,noexec,nosuid,size=128m"]
     networks: [processing]
     mem_limit: 3g
     cpus: 4
+    healthcheck: *runner-health
   providers:
     <<: *app
-    environment: {LV_LOCAL_MODEL_BASES: "${LV_LOCAL_MODEL_BASES:-}"}
+    environment:
+      <<: *speech
+      LV_LOCAL_MODEL_BASES: ${LV_LOCAL_MODEL_BASES:-}
     extra_hosts: ["host.docker.internal:host-gateway"]
     build:
       context: .
@@ -94,15 +133,11 @@ services:
       no_cache: true  # Resolve the current npm release on every providers build.
       args:
         LV_CODEX_VERSION: ${LV_CODEX_VERSION:-latest}
-    volumes: ["profiles:/profiles", "secret-providers:/secrets:ro"]
+    volumes: ["profiles:/profiles", "secret-providers:/secrets:ro", "secret-stt:/run/lv-stt:ro"]
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m", "/work:rw,noexec,nosuid,size=16m,uid=10001,gid=10001"]
     networks: [accounts, provider-egress]
     mem_limit: 1536m
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
+    healthcheck: *runner-health
     depends_on: {api: {condition: service_healthy}}
   mailpit:
     image: axllent/mailpit@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
@@ -124,6 +159,7 @@ volumes:
   jobs:
   secret-media:
   secret-providers:
+  secret-stt:
   secret-auth:
   profiles:
 

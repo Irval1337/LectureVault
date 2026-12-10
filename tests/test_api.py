@@ -72,10 +72,47 @@ def test_new_registered_account_is_empty_and_demo_login_is_gone(tmp_path):
         user = register(c)
         assert user['id'] not in ['alice', 'bob'] and len(user['id']) == 36
         assert 'users' not in c.get('/api/auth').json()
-        assert c.get('/api/state').json() == {'version': 1, 'courses': [], 'notes': [], 'jobs': []}
+        assert c.get('/api/state').json() == {'version': 1, 'courses': [], 'notes': [], 'jobs': [],
+                                              'transcriptionProvider': 'local', 'transcriptionAllowed': True}
         n = note(c, course(c))
         assert n['origin'] == 'manual' and n['jobId'] is None and n['markdown'] == ''
         assert c.get('/api/state').json()['jobs'] == []
+
+
+def test_concurrent_replays_of_one_upload_create_and_charge_one_job(env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import uuid4
+    from backend import worker
+    client, settings, author, _ = env
+    cid = course(client)
+    key = str(uuid4())
+    gate = Barrier(2)
+
+    def provider_status(*_, **kwargs):
+        gate.wait(timeout=10)
+        return {'providers': [{'id': 'openai', 'connected': True}]}
+
+    monkeypatch.setattr(worker, 'rpc', provider_status)
+    content = b'0000ftypmp42lecture'
+
+    def send(data=content):
+        return client.post('/api/jobs', headers={'Idempotency-Key': key},
+                           data={'metadata': json.dumps({'courseId': cid, 'title': 'Лекция', 'provider': 'openai', 'model': 'test'})},
+                           files={'video': ('lecture.mp4', data)})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(send, [content, content]))
+    assert all(r.status_code == 201 for r in replies)
+    assert replies[0].json() == replies[1].json() == send().json()
+    assert send(content[:-1] + b'x').status_code == 409
+    with connect(settings) as db:
+        assert db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 1
+        assert db.execute('SELECT count(*) FROM assets').fetchone()[0] == 1
+        assert db.execute('SELECT count(*) FROM job_submissions WHERE user_id=?', (author['id'],)).fetchone()[0] == 1
+        limit = hashlib.sha256(('jobs-day:' + author['id']).encode()).hexdigest()
+        assert db.execute('SELECT count FROM rate_limits WHERE key=?', (limit,)).fetchone()[0] == 1
+    assert len(list(settings.jobs.rglob('*.mp4'))) == 1
 
 
 def test_password_hashing_login_rotation_logout_and_no_secret_echo(env):
@@ -157,6 +194,10 @@ def test_note_archive_preserves_local_images_and_only_exports_authorized_files(e
         assert exported == markdown.replace(img, quote(file))
     with connect(settings) as db:
         assert db.execute('SELECT count(*) FROM file_leases').fetchone()[0] == 0
+        image_path = db.execute('SELECT path FROM assets WHERE id=?', (img.split('/')[-1],)).fetchone()[0]
+    Path(image_path).unlink()
+    assert c.get(route + '/export?format=zip').status_code == 409
+    assert c.get(route + '/export').text == markdown
 
 
 def test_real_membership_editor_viewer_and_revocation(env):
@@ -224,6 +265,45 @@ def test_upload_limits_and_real_url_disabled(env):
     assert result['sourceName'] == 'lecture;touch hacked.mp4' and 'touch' not in result['videoPath']
     settings.max_video = 10
     assert job(c, cid, files={'video': ('x.mp4', header, 'video/mp4')}).status_code == 413
+
+
+def test_streamed_body_limit_and_concurrent_upload_budget(env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from backend import request_limits, worker
+
+    client, settings, _, _ = env
+    cid = course(client)
+    monkeypatch.setattr(request_limits, 'MIB', 1024)
+    settings.max_video, settings.max_pdf = 4096, 32
+    document = json.dumps({'courseId': cid, 'title': 'Chunked note', 'markdown': 'a' * 6200}).encode()
+    result = client.post('/api/notes', content=iter([document[:3000], document[3000:]]),
+                         headers={'content-type': 'application/json'})
+    assert result.status_code == 413
+    assert not client.get('/api/state').json()['notes']
+
+    parsing_done, finish = Event(), Event()
+
+    def rpc(_settings, _service, endpoint, _body, **_kwargs):
+        assert endpoint == '/providers/status'
+        parsing_done.set()
+        assert finish.wait(10)
+        return {'providers': [{'id': 'codex', 'connected': True, 'models': [{'id': 'test'}]}]}
+
+    monkeypatch.setattr(worker, 'rpc', rpc)
+    def submit():
+        return job(client, cid, mode='real', files={'video': ('lecture.mp4', b'0000ftyp' + b'a' * 4000)})
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(submit)
+        try:
+            assert parsing_done.wait(10)
+            busy = submit()
+            assert busy.status_code == 429 and int(busy.headers['Retry-After']) > 0
+        finally:
+            finish.set()
+        assert first.result().status_code == 201
+    assert submit().status_code == 201
 
 
 def test_real_preflight_requires_own_provider_and_mock_is_test_only(env, monkeypatch):
@@ -576,6 +656,11 @@ def test_invalid_job_does_not_consume_daily_job_quota(env):
     digest = hashlib.sha256(('jobs-day:' + author['id']).encode()).hexdigest()
     with connect(settings) as db:
         assert db.execute('SELECT count FROM rate_limits WHERE key=?', (digest,)).fetchone()[0] == 1
+        db.execute("UPDATE jobs SET status='failed' WHERE created_by=?", (author['id'],))
+        db.execute('UPDATE rate_limits SET count=30 WHERE key=?', (digest,))
+        job_id = db.execute('SELECT id FROM jobs WHERE created_by=?', (author['id'],)).fetchone()[0]
+    assert c.post('/api/jobs/' + job_id + '/retry').status_code == 429
+    assert c.get('/api/jobs/' + job_id).json()['attempt'] == 0
 
 
 def test_invite_is_private_single_use_revocable_and_expires(env):

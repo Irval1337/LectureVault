@@ -1,0 +1,121 @@
+# LectureVault на CPU VPS
+
+FFmpeg и Poppler работают на VPS. OpenRouter распознаёт речь, а выбранная пользователем текстовая модель пишет конспект. Для этого варианта достаточно CPU.
+
+## Установка на чистую Ubuntu 24.04
+
+- [ ] Направьте A-запись домена на VPS, откройте TCP 80/443. AAAA добавляйте при работающем входящем IPv6.
+- [ ] Подготовьте SMTP, подтверждённый адрес отправителя и адрес поддержки.
+- [ ] Используйте Linux x86_64 или arm64 с Landlock ABI 3+ и Docker Compose 2.24.4+. [Документация Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+- [ ] Оставьте место под квоту файлов в 10 ГиБ, образы, временные файлы и резервную копию.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y docker.io docker-compose-v2 docker-buildx rsync curl nano
+sudo systemctl enable --now docker
+sudo docker compose version
+```
+
+**На своей машине** передайте текущие исходники из корня рабочей копии, заменив `operator@vps` своим SSH-адресом.
+
+```bash
+git ls-files -z --cached --others --exclude-standard -- \
+  .dockerignore .env.example compose.yaml compose.prod.yaml package.json package-lock.json \
+  backend deploy fixtures runner vendor web docs/VPS.md |
+  rsync -az --from0 --files-from=- ./ operator@vps:LectureVault/
+ssh operator@vps
+```
+
+## Домен, почта и ключ распознавания
+
+- [ ] Создайте ключ OpenRouter для сервера и проверьте доступный баланс. [Ключи OpenRouter](https://openrouter.ai/settings/keys)
+- [ ] **На VPS** заполните поля своими значениями. Для SMTP 587 выберите `starttls`, для 465 — `ssl`.
+
+```bash
+cd ~/LectureVault
+cp -n .env.example .env.production
+chmod 600 .env.production
+nano .env.production
+```
+
+```dotenv
+LV_DOMAIN=notes.example.org
+LV_ACME_EMAIL=ops@example.org
+LV_SUPPORT_EMAIL=support@example.org
+LV_SMTP_HOST=smtp.example.org
+LV_SMTP_PORT=587
+LV_SMTP_TLS=starttls
+LV_SMTP_USER=noreply@example.org
+LV_MAIL_FROM='LectureVault <noreply@example.org>'
+LV_STT_PROVIDER=openrouter
+LV_STT_ALLOWED_EMAILS=owner@example.org
+```
+
+- [ ] Укажите разрешённые email через запятую. Оператор оплачивает их аудио. Значение `*` разрешает расход всем подтверждённым аккаунтам.
+- [ ] Для OpenRouter стандартные настройки — `https://openrouter.ai/api/v1` и `openai/whisper-large-v3`. При обрыве явный повтор может заново оплатить уже отправленные части. [OpenRouter Speech-to-Text](https://openrouter.ai/docs/guides/overview/multimodal/stt)
+- [ ] Для OpenAI используйте `LV_STT_PROVIDER=openai` (по умолчанию `https://api.openai.com/v1`, `whisper-1`). Совместимый сервис задаётся через `LV_STT_BASE_URL` и `LV_STT_MODEL`. Для локального whisper.cpp с загрузкой весов выберите `local`.
+
+В Bash задайте имя проекта. Для существующих томов используйте прежнее имя из `sudo docker compose ls`.
+
+```bash
+dc() { sudo docker compose -p lecturevault-prod --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
+dc config --quiet
+dc --profile maintenance --parallel 1 build
+dc run --rm -T --no-deps media python -c 'from runner.sandbox import abi; n=abi(); print("Landlock ABI", n); raise SystemExit(n < 3)'
+dc run --rm --no-deps operator smtp-password
+dc run --rm --no-deps operator stt-key
+dc run --rm -T --no-deps operator check-config
+dc up -d --no-build --wait --wait-timeout 180
+dc ps
+```
+
+Команды `smtp-password` и `stt-key` сохраняют скрытый ввод в отдельных томах с правами `0600`. Для `local` пропустите `stt-key`. Production-лимиты `LV_SERVICE_CPUS` и `LV_MEDIA_CPUS` по умолчанию равны 1.
+
+## Проверка запуска
+
+- [ ] В `dc ps` проверьте `healthy` у edge, web, api, worker, mailer, media и providers.
+- [ ] Проверьте HTTP 308 на HTTPS, доверенный сертификат и ответ `{"ok":true}`.
+
+```bash
+domain=$(dc exec -T edge printenv LV_DOMAIN)
+curl -sSI "http://$domain/"
+curl -fsS "https://$domain/api/health"
+dc logs --tail 50 edge mailer worker providers
+dc exec -T api df -h /data /jobs /tmp
+```
+
+- [ ] Зарегистрируйтесь разрешённым email и подтвердите письмо. При проблемах ищите `delivery_failed` в `dc logs mailer`.
+- [ ] Создайте ручную заметку и проверьте её после перезагрузки страницы.
+- [ ] Для генерации через OpenRouter откройте «Настройки → Подключения → Свой API», укажите `https://openrouter.ai/api/v1` и ключ. В форме генерации выберите текстовую модель.
+- [ ] Загрузите короткое видео с речью. Проверьте расшифровку и экспорт готовой заметки в Markdown. Этот запуск расходует средства провайдеров.
+
+## Резервная копия и проверка восстановления
+
+- [ ] Дождитесь завершения заданий. Снимок SQLite, вложений и заданий требует короткой остановки.
+
+```bash
+sudo install -d -o 10001 -g 10001 -m 700 /var/backups/lecturevault
+snapshot="lecturevault-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+(
+  set -e
+  trap 'dc up -d --no-build --wait --wait-timeout 180 || exit 1' EXIT
+  dc stop --timeout 60
+  dc run --rm -T --no-deps -v /var/backups/lecturevault:/backups api \
+    python -m backend.manage backup --output "/backups/$snapshot"
+)
+sudo gzip -t "/var/backups/lecturevault/$snapshot"
+```
+
+- [ ] Скопируйте архив на отдельный зашифрованный носитель. Сохраните конфигурацию и операторские секреты отдельно.
+- [ ] Восстановите `$snapshot` в новый проект с пустыми томами и проверьте число заметок.
+
+```bash
+restore_project="lecturevault-restore-$(date -u +%Y%m%d%H%M%S)"
+rdc() { sudo docker compose -p "$restore_project" --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
+rdc build api
+rdc run --rm -T --no-deps -e TMPDIR=/backups -v /var/backups/lecturevault:/backups api \
+  python -m backend.manage restore --input "/backups/$snapshot"
+rdc run --rm -T --no-deps api python -c 'import sqlite3; db=sqlite3.connect("file:/data/lecturevault.sqlite3?mode=ro", uri=True); assert db.execute("PRAGMA integrity_check").fetchone()==("ok",); print("notes:", db.execute("SELECT COUNT(*) FROM notes").fetchone()[0])'
+```
+
+Для перехода на восстановленный экземпляр выполните `rdc --profile maintenance --parallel 1 build`, настройте секреты и проверьте их через `rdc`. Освободите 80/443 остановкой прежнего проекта, затем выполните `rdc up -d --no-build --wait --wait-timeout 180`. После восстановления пользователи сбрасывают пароли по почте и подключают AI заново.

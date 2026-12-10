@@ -1,9 +1,90 @@
-"""Bounds and cleanup for speech transcription."""
+"""Speech formats shared by the worker, media runner and provider broker."""
+from dataclasses import dataclass
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
 import re
+import tempfile
+from urllib.parse import urlsplit
+import wave
 
 MAX_VIDEO_SECONDS = 3 * 3600
 AUDIO_NORMALIZATION_TIMEOUT = 450
 SPEECH_RECOGNITION_TIMEOUT = 5400
+PCM_RATE = 16000
+STT_CHUNK_SECONDS = 180
+STT_CHUNK_TIMEOUT = 120
+MAX_WAV_BYTES = PCM_RATE * 2 * STT_CHUNK_SECONDS + 44
+
+
+@dataclass(frozen=True)
+class SpeechEndpoint:
+    provider: str
+    base_url: str
+    model: str
+
+    @classmethod
+    def configured(cls, provider):
+        from .providers import valid_model
+        defaults = {
+            'openrouter': ('https://openrouter.ai/api/v1', 'openai/whisper-large-v3'),
+            'openai': ('https://api.openai.com/v1', 'whisper-1'),
+        }
+        base, model = defaults[provider]
+        base = (os.getenv('LV_STT_BASE_URL') or base).strip().rstrip('/')
+        model = (os.getenv('LV_STT_MODEL') or model).strip()
+        try:
+            url = urlsplit(base)
+            valid = (url.scheme in ('http', 'https') and url.hostname and not url.username
+                     and not url.password and not url.query and not url.fragment)
+        except ValueError:
+            valid = False
+        if not valid or not valid_model(model):
+            raise ValueError('Configure LV_STT_BASE_URL and LV_STT_MODEL')
+        return cls(provider, base, model)
+
+    @property
+    def destination(self):
+        return hashlib.sha256(self.base_url.encode()).hexdigest()
+
+    @property
+    def identity(self):
+        values = ['wav-stt-v1', self.provider, self.base_url, self.model, PCM_RATE, STT_CHUNK_SECONDS]
+        return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+def pcm_fingerprint(stream):
+    frames = stream.getnframes()
+    if ((stream.getnchannels(), stream.getframerate(), stream.getsampwidth()) != (1, PCM_RATE, 2)
+            or not 0 < frames <= MAX_VIDEO_SECONDS * PCM_RATE):
+        raise ValueError('Invalid PCM format or duration')
+    digest = hashlib.sha256()
+    remaining = frames
+    while remaining:
+        chunk = stream.readframes(min(remaining, 32768))
+        if not chunk or len(chunk) % 2:
+            raise ValueError('Incomplete PCM data')
+        digest.update(chunk)
+        remaining -= len(chunk) // 2
+    return digest.hexdigest(), frames / PCM_RATE
+
+
+def wav_chunks(stream):
+    """Each request carries a playable WAV. Keep only the current chunk in memory."""
+    while pcm := stream.readframes(PCM_RATE * STT_CHUNK_SECONDS):
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as part:
+            part.setparams((1, 2, PCM_RATE, 0, 'NONE', 'not compressed'))
+            part.writeframes(pcm)
+        yield output.getvalue(), stream.tell() * 100 // stream.getnframes()
+
+
+def write_progress(directory, percent):
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as marker:
+        marker.write(str(percent).encode())
+    Path(marker.name).replace(directory / 'recognition.progress')
 
 
 def normalized(line):

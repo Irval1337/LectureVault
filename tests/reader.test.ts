@@ -20,6 +20,15 @@ describe('ready-made Markdown pipeline with original Quartz components', () => {
     expect(serialized).not.toContain('"src":"https:')
     expect(serialized).not.toContain('"href":"javascript:')
   })
+  it('resolves ordinary Markdown fragments to the rendered heading IDs', () => {
+    const section = encodeURIComponent('раздел')
+    const { tree } = compileMarkdown(`[Первый](#${section}) [Второй](#${section}-1) [Прямая](#section-раздел) [Иная](#missing) [На сайте](https://example.org/#раздел)\n\n## Раздел\n\n### Раздел`)
+    const hrefs: unknown[] = []
+    visit(tree, 'element', (node: Element) => { if (node.tagName === 'a') hrefs.push(node.properties.href) })
+    expect(hrefs.map(href => decodeURI(String(href)))).toEqual([
+      '#section-раздел', '#section-раздел-1', '#section-раздел', '#missing', 'https://example.org/#раздел',
+    ])
+  })
 })
 
 it('keeps illustration alt text and captions separate from the validated size', () => {

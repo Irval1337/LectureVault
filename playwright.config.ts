@@ -13,6 +13,7 @@ function cachedChromium() {
 
 export default defineConfig({
   testDir: './tests/e2e',
+  outputDir: './test-results/playwright',
   timeout: 45000,
   expect: { timeout: 20000 },
   workers: 1,

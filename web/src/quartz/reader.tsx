@@ -27,8 +27,11 @@ export function compileMarkdown(markdown: string, title?: string) {
   const tree = processor.runSync(processor.parse(markdown)) as Root
   if (tree.children[0]?.type === 'element' && tree.children[0].tagName === 'h1' && toString(tree.children[0]).trim() === title?.trim()) tree.children.shift()
   const toc: TocEntry[] = []
+  const headingIds = new Set<string>()
+  const localLinks: Element[] = []
   let slides = 0
   visit(tree, 'element', (node: Element) => {
+    if (/^h[1-6]$/.test(node.tagName)) headingIds.add(String(node.properties.id))
     if (/^h[2-4]$/.test(node.tagName)) toc.push({ depth: Number(node.tagName[1]) - 2, slug: String(node.properties.id), text: toString(node) })
     if (node.tagName === 'img' && node.properties.src !== '/demo-replication.svg' && !(typeof node.properties.src === 'string' && /^\/api\/assets\/[a-f0-9-]{36}(?:\/slides\/[1-9]\d{0,2}\.jpg)?$/.test(node.properties.src))) {
       node.tagName = 'span'; node.children = [{ type: 'text', value: String(node.properties.alt || 'Внешнее изображение отключено') }]; node.properties = {}
@@ -46,10 +49,20 @@ export function compileMarkdown(markdown: string, title?: string) {
         if (ratio !== 1) node.properties.dataImageScale = ratio
       }
     }
-    if (node.tagName === 'a' && typeof node.properties.href === 'string' && /^https?:/.test(node.properties.href)) {
-      node.properties.target = '_blank'; node.properties.rel = ['noopener', 'noreferrer']
+    if (node.tagName === 'a' && typeof node.properties.href === 'string') {
+      if (node.properties.href.startsWith('#')) localLinks.push(node)
+      else if (/^https?:/.test(node.properties.href)) {
+        node.properties.target = '_blank'; node.properties.rel = ['noopener', 'noreferrer']
+      }
     }
   })
+  for (const link of localLinks) {
+    try {
+      const fragment = decodeURIComponent(String(link.properties.href).slice(1))
+      const id = 'section-' + fragment
+      if (!headingIds.has(fragment) && headingIds.has(id)) link.properties.href = '#' + id
+    } catch { /* Leave malformed fragments as written. */ }
+  }
   return { tree, toc }
 }
 
@@ -98,7 +111,7 @@ export function QuartzArticle({ markdown, title, onOutline, preview = false }: A
       } else if (hash) {
         let id: string
         try { id = decodeURIComponent(hash.slice(1)) } catch { id = '' }
-        const target = document.getElementById(id)
+        const target = document.getElementById(id) ?? document.getElementById('section-' + id)
         if (target && (host.current?.contains(target) || id === 'presentation')) {
           target.scrollIntoView({ block: 'start', behavior: 'instant' })
           target.tabIndex = -1

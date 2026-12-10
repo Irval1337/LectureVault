@@ -1,7 +1,8 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
+from .transcript import SpeechEndpoint
 
 
 def flag(name, default=False):
@@ -26,6 +27,9 @@ class Settings:
     smtp_password_file: str = os.environ.get('LV_SMTP_PASSWORD_FILE', '')
     mail_from: str = os.environ.get('LV_MAIL_FROM', 'LectureVault <noreply@localhost>')
     mock_seconds: float = float(os.environ.get('LV_MOCK_SECONDS', '6'))
+    stt_provider: str = field(default_factory=lambda: os.getenv('LV_STT_PROVIDER', 'local'))
+    stt_allowed_emails: frozenset[str] = field(default_factory=lambda: frozenset(
+        email.strip().casefold() for email in os.getenv('LV_STT_ALLOWED_EMAILS', '').split(',') if email.strip()))
     max_video: int = 512 * 1024 * 1024
     max_pdf: int = 50 * 1024 * 1024
     max_image: int = 10 * 1024 * 1024
@@ -33,6 +37,10 @@ class Settings:
     total_quota: int = 10 * 1024 * 1024 * 1024
 
     def __post_init__(self):
+        if self.stt_provider not in ('local', 'openrouter', 'openai'):
+            raise ValueError('LV_STT_PROVIDER must be local, openrouter or openai')
+        if self.stt_provider != 'local':
+            SpeechEndpoint.configured(self.stt_provider)
         parsed = urlparse(self.public_url)
         if (self.environment not in {'development', 'test', 'production'} or parsed.scheme not in {'http', 'https'}
                 or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment):
@@ -68,3 +76,24 @@ class Settings:
 
     def provider_url(self, _user_id):
         return self.providers_url
+
+    def transcription_allowed(self, email):
+        return self.stt_provider == 'local' or '*' in self.stt_allowed_emails or email.casefold() in self.stt_allowed_emails
+
+    @property
+    def stt_endpoint(self):
+        return SpeechEndpoint.configured(self.stt_provider) if self.stt_provider != 'local' else None
+
+    @property
+    def stt_destination(self):
+        endpoint = self.stt_endpoint
+        return endpoint.destination if endpoint else None
+
+    @property
+    def stt_host(self):
+        endpoint = self.stt_endpoint
+        return urlparse(endpoint.base_url).hostname if endpoint else None
+
+    @property
+    def stt_target(self):
+        return f'{self.stt_provider}:{self.stt_destination}' if self.stt_provider != 'local' else 'local'

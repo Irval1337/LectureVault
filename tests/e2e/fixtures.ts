@@ -1,6 +1,7 @@
 import { test as base, expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile, copyFile } from 'node:fs/promises'
+import { readFile, writeFile, copyFile, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 
 export const headers = { 'X-LectureVault': '1' }
 export const password = 'A secure phrase for browser acceptance'
@@ -33,13 +34,15 @@ export async function createAccount(request: APIRequestContext, name: string): P
   return (await verified.json()).user
 }
 export const test = base.extend<{}, { accounts: { author: Account; reader: Account } }>({
-  accounts: [async ({ playwright }, use) => {
+  accounts: [async ({ playwright }, use, workerInfo) => {
     const request = await playwright.request.newContext({ baseURL: process.env.TEST_BASE_URL })
-    const saved = await readFile('test-results/.accounts.json', 'utf8').then(JSON.parse).catch(() => ({}))
+    await mkdir(workerInfo.project.outputDir, { recursive: true })
+    const accountsFile = join(workerInfo.project.outputDir, '.accounts.json')
+    const saved = await readFile(accountsFile, 'utf8').then(JSON.parse).catch(() => ({}))
     const author = saved.author ?? await createAccount(request, 'Автор')
-    await writeFile('test-results/.accounts.json', JSON.stringify({ author }))
+    await writeFile(accountsFile, JSON.stringify({ author }))
     const reader = saved.reader ?? await createAccount(request, 'Участник')
-    await writeFile('test-results/.accounts.json', JSON.stringify({ author, reader }))
+    await writeFile(accountsFile, JSON.stringify({ author, reader }))
     await request.dispose()
     await use({ author, reader })
   }, { scope: 'worker' }],

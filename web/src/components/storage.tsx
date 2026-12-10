@@ -7,6 +7,7 @@ import { reuseMaterialsUrl, type Job, type Note } from '../data/model'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
 import { ProgressMeter } from './ui/progress-meter'
+import { TranscriptionNotice } from './transcription-notice'
 
 type Kind = 'video' | 'pdf' | 'transcript' | 'image'
 type Item = {
@@ -14,7 +15,7 @@ type Item = {
   jobId?: string; jobTitle?: string; noteId?: string
   jobs: { id: string; title: string; category: string }[]
   notes: { id: string; title: string; historical?: boolean }[]
-  inUse: boolean; referenced: boolean; temporary: boolean; canArchive: boolean
+  inUse: boolean; referenced: boolean; temporary: boolean; canArchive: boolean; archiveHasTranscript?: boolean
   conversion?: 'queued' | 'processing' | 'failed'; conversionError?: string
 }
 type Storage = { limit: number; used: number; temporary: number; reserved: number; items: Item[]; groups: string[][]; editorPercent: number; editorUsed: number }
@@ -52,7 +53,7 @@ function fileUses(group: Item[], notes: ReadonlyMap<string, Note>, jobs: Readonl
 }
 
 export function StorageSettings() {
-  const { notes, jobs } = useLibrary()
+  const { notes, jobs, transcriptionProvider, transcriptionHost, transcriptionTarget, transcriptionAllowed } = useLibrary()
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const location = useLocation()
@@ -65,6 +66,8 @@ export function StorageSettings() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [action, setAction] = useState<{ items: Item[]; type: 'archive' | 'delete' }>()
+  const existingTranscript = action?.type === 'archive' && action.items[0].archiveHasTranscript
+  const archiveBlocked = action?.type === 'archive' && !existingTranscript && transcriptionAllowed === false
   const load = useCallback(async () => {
     try { setStorage(await api<Storage>('/storage')); setError('') }
     catch (error) { setError((error as Error).message) }
@@ -78,13 +81,15 @@ export function StorageSettings() {
   }, [load, processing])
 
   async function apply() {
-    if (!action || busy) return
+    if (!action || busy || archiveBlocked) return
     setBusy(true); setError(''); setNotice('')
     try {
       const archive = action.type === 'archive'
-      await api('/storage/assets/' + action.items[0].id + (archive ? '/archive' : '?allCopies=true'), { method: archive ? 'POST' : 'DELETE' })
+      await api('/storage/assets/' + action.items[0].id + (archive ? '/archive' : '?allCopies=true'), {
+        method: archive ? 'POST' : 'DELETE', headers: archive ? { 'X-LectureVault-STT': existingTranscript ? 'existing' : transcriptionTarget ?? 'local' } : undefined,
+      })
       setAction(undefined)
-      setNotice(archive ? 'Видео добавлено в очередь на распознавание.' : 'Файл удалён.')
+      setNotice(archive ? existingTranscript ? 'Видео добавлено в очередь на удаление. Расшифровка сохранена.' : 'Видео добавлено в очередь на распознавание.' : 'Файл удалён.')
       await load()
       void library.tick()
     } catch (error) { setError((error as Error).message) }
@@ -196,11 +201,12 @@ export function StorageSettings() {
     </>}
     <Dialog open={!!action} onOpenChange={open => { if (!open && !busy) { setAction(undefined); setError('') } }}
       title={action?.type === 'archive' ? 'Оставить расшифровку?' : 'Удалить файл?'}
-      description={action?.type === 'archive' ? 'LectureVault сохранит расшифровку в TXT, затем удалит исходное видео.' : action ? `${action.items[0].name} · Освободится ${fileSize(action.items[0].size)}.` : ''}>
+      description={action?.type === 'archive' ? existingTranscript ? 'Расшифровка TXT уже сохранена. LectureVault удалит исходное видео без отправки аудио на распознавание.' : 'LectureVault сохранит расшифровку в TXT, затем удалит исходное видео.' : action ? `${action.items[0].name} · Освободится ${fileSize(action.items[0].size)}.` : ''}>
       {action?.type === 'delete' && <p>{[...new Set(action.items.map(item => item.courseTitle))].join(', ')}{action.items.some(item => item.jobs.length) && ' · Файл исчезнет из связанных заданий.'}</p>}
+      {action?.type === 'archive' && !existingTranscript && <TranscriptionNotice transcriptionProvider={transcriptionProvider} transcriptionHost={transcriptionHost} transcriptionAllowed={transcriptionAllowed} retry={action.items[0].conversion === 'failed'}/>}
       <div className="dialog-actions">
         <Button variant="ghost" disabled={busy} onClick={() => { setAction(undefined); setError('') }}>Отмена</Button>
-        <Button disabled={busy} onClick={() => void apply()}>{action?.type === 'archive' ? 'Распознать видео' : 'Удалить файл'}</Button>
+        <Button disabled={busy || archiveBlocked} onClick={() => void apply()}>{action?.type === 'archive' ? existingTranscript ? 'Оставить расшифровку' : 'Распознать видео' : 'Удалить файл'}</Button>
       </div>
       {error && action && <p role="alert" className="field-error">{error}</p>}
     </Dialog>

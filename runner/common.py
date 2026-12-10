@@ -10,7 +10,7 @@ from fastapi import Header, HTTPException
 
 def auth(x_runner_key: str = Header(default='')):
     key = Path('/secrets/runner-key')
-    if not key.is_file() or not hmac.compare_digest(key.read_text(), x_runner_key):
+    if not x_runner_key or not key.is_file() or not hmac.compare_digest(key.read_bytes(), x_runner_key.encode()):
         raise HTTPException(403, 'Forbidden')
     if os.geteuid() == 0:
         raise HTTPException(503, {'code': 'ROOT_FORBIDDEN', 'message': 'Обработчик не может работать от root.'})

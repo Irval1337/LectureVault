@@ -5,7 +5,8 @@ import { api, ApiError } from '../data/api'
 import { PROVIDER_NAMES, type ProviderId } from '../data/model'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
-import { useSession } from '../data/store'
+import { useLibrary, useSession } from '../data/store'
+import { TranscriptionNotice } from './transcription-notice'
 
 export type Provider = { id: ProviderId; name: string; connected: boolean; managedBy?: string; baseUrl?: string; catalogError?: string; models: { id: string; name: string; efforts: string[]; supportsImages?: boolean }[]; login: { status: string; url?: string; userCode?: string } }
 export type GenerationOptions = { apiBase?: string; provider: ProviderId; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh' }
@@ -21,6 +22,7 @@ export function ProviderConnections({ small = false, account = false }: { small?
 }
 
 export function ConnectionSettings() {
+  const { transcriptionProvider, transcriptionHost, transcriptionAllowed } = useLibrary()
   const [providers, setProviders] = useState<Provider[]>([])
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -90,6 +92,7 @@ export function ConnectionSettings() {
   const waiting = codex && ['starting', 'waiting'].includes(codex.login.status)
   return <section id="connections" className="settings-section connection-settings">
     <h2 className="sr-only">Подключения</h2>
+    <TranscriptionNotice transcriptionProvider={transcriptionProvider} transcriptionHost={transcriptionHost} transcriptionAllowed={transcriptionAllowed}/>
     <div className="provider-connections">
       {!providers.length && !error && <p role="status" className="field-hint">Проверяем подключения…</p>}
       {providers.map(provider => <div key={provider.id} className="provider-row">
@@ -152,13 +155,15 @@ export function ProviderOptions({ value, onChange, onAvailabilityChange }: { val
   const provider = providers.find(item => item.id === value.provider)
   const model = provider?.models.find(item => item.id === value.model)
   useEffect(() => {
-    if (!providers.length) return
-    const choice = provider || providers[0]
-    const next = model || choice.models[0]
-    if (next && (!model || !provider || choice.baseUrl !== value.apiBase || (next.efforts.length > 0 && !next.efforts.includes(value.effort)))) {
-      onChange({ provider: choice.id, apiBase: choice.baseUrl, model: next.id, effort: next.efforts.includes('medium') ? 'medium' : (next.efforts[0] as GenerationOptions['effort']) || 'medium' })
-    } else if (!provider) onChange({ provider: choice.id, model: '', effort: 'medium' })
-  }, [providers, provider, model])
+    if (!provider) return
+    const next = model ?? (!value.model ? provider.models[0] : undefined)
+    if (!next) return
+    const effort = !next.efforts.length || next.efforts.includes(value.effort) ? value.effort
+      : next.efforts.includes('medium') ? 'medium' : next.efforts[0] as GenerationOptions['effort']
+    if (value.model !== next.id || value.apiBase !== provider.baseUrl || value.effort !== effort) {
+      onChange({ provider: provider.id, apiBase: provider.baseUrl, model: next.id, effort })
+    }
+  }, [provider, model, value.model, value.apiBase, value.effort, onChange])
   const manual = provider?.connected && !provider.models.length && provider.id !== 'codex'
   useEffect(() => { onAvailabilityChange?.(!!provider?.connected && (!!model || (!!manual && !!value.model.trim()))) }, [provider, model, manual, value.model])
   return <div className="provider-options">
@@ -166,7 +171,8 @@ export function ProviderOptions({ value, onChange, onAvailabilityChange }: { val
       <select id="generation-provider" value={value.provider} onChange={event => {
         const next = providers.find(item => item.id === event.target.value)
         if (next) onChange({ provider: next.id, apiBase: next.baseUrl, model: next.models[0]?.id ?? '', effort: 'medium' })
-      }}>{providers.length ? providers.map(item => <option key={item.id} value={item.id}>{item.name}</option>) : <option>{PROVIDER_NAMES[value.provider]}</option>}</select>
+      }}>{!provider && <option value={value.provider} disabled>{PROVIDER_NAMES[value.provider]}{providers.length ? ' · недоступен' : ''}</option>}
+      {providers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
       {provider && !provider.connected && <p className="field-hint"><Link to="/settings#connections" state={{ fromGeneration: true, generationSearch: location.search }}>Подключить в настройках</Link></p>}
       {provider?.baseUrl && <p className="field-hint">{provider.baseUrl}</p>}
     </div>
@@ -175,7 +181,9 @@ export function ProviderOptions({ value, onChange, onAvailabilityChange }: { val
       <select id="generation-model" value={value.model} onChange={event => {
         const next = provider.models.find(item => item.id === event.target.value)
         if (next) onChange({ ...value, model: next.id, effort: next.efforts.includes(value.effort) ? value.effort : (next.efforts[0] as GenerationOptions['effort']) || 'medium' })
-      }}>{provider.models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
+      }}>{value.model && !model && <option value={value.model} disabled>{value.model} · нет в списке</option>}
+        {provider.models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
+      {!manual && value.model && !model && <p className="field-hint">Сохранённая модель недоступна. Выберите модель из списка.</p>}
       {provider.catalogError && <p className="field-hint">{provider.catalogError} {manual && 'Введите идентификатор вручную.'}</p>}</div>
       {!!model?.efforts.length && <div><label className="field-label" htmlFor="generation-effort">Глубина рассуждения</label><select id="generation-effort" value={value.effort} onChange={event => onChange({ ...value, effort: event.target.value as GenerationOptions['effort'] })}>{model.efforts.map(effort => <option key={effort} value={effort}>{{low:'Низкая',medium:'Средняя',high:'Высокая',xhigh:'Максимальная'}[effort]}</option>)}</select></div>}</div>}
     {error && <p role="alert" className="field-error">{error}</p>}

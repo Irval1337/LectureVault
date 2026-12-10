@@ -224,6 +224,8 @@ svg { flex-shrink: 0; }
 .status-cancelled { color: var(--text-muted); }
 .job-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 1px; }
 .job-actions:empty { display: none; }
+.job-retry { display: grid; justify-items: start; gap: 8px; max-width: 32ch; }
+.job-retry p { margin: 0; }
 .job-running-mark { color: var(--accent); display: block; padding: 5px; }
 .job-content > .job-error { color: var(--danger); margin-top: 8px; }
 .queue-footnote { display: flex; align-items: flex-start; gap: 8px; margin-top: 18px; color: var(--text-muted); }
@@ -569,6 +571,13 @@ svg { flex-shrink: 0; }
 .editor-title { width: 100%; font: 14px/1.5 var(--font-ui); color: var(--text-primary); margin-bottom: 16px; }
 .editor-error { padding: 12px 0; color: var(--danger); display: flex; gap: 12px; flex-wrap: wrap; align-items: center; font-size: 13px; }
 .editor-error > p { flex-basis: 100%; }
+.editor-draft-copies { margin-bottom: 16px; overflow-wrap: anywhere; }
+.editor-draft-copies summary { color: var(--accent); cursor: pointer; }
+.editor-draft-copies ul { display: grid; gap: 12px; padding: 0; margin: 12px 0; list-style: none; }
+.editor-draft-copies li { display: grid; justify-items: start; gap: 4px; padding-inline-start: 12px; border-inline-start: 2px solid var(--border-default); }
+.editor-draft-copies li p, .editor-draft-copies li .field-hint { margin: 0; }
+.editor-merge { margin-block: 16px; }
+.editor-merge textarea { display: block; width: 100%; margin-top: 6px; }
 .crepe-host { min-height: 400px; min-width: 0; border-top: 1px solid var(--border-default); }
 .crepe-host .milkdown { --crepe-color-background: var(--surface-page); --crepe-color-on-background: var(--text-body); --crepe-color-surface: var(--surface-navigation); --crepe-color-surface-low: var(--surface-raised); --crepe-color-on-surface: var(--text-primary); --crepe-color-on-surface-variant: var(--text-muted); --crepe-color-outline: var(--text-muted); --crepe-color-primary: var(--accent); --crepe-color-secondary: var(--surface-selected); --crepe-color-on-secondary: var(--text-primary); --crepe-font-default: var(--font-reader); --crepe-font-title: var(--font-ui); --crepe-font-code: var(--font-code); background: var(--surface-page); }
 .crepe-host .milkdown .ProseMirror { padding: 24px 16px 100px; min-height: 360px; font-family: var(--font-reader); font-size: 17px; line-height: 1.7; }

@@ -85,7 +85,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
     settings = Settings()
     while True:
-        if not deliver_one(settings):
+        delivered = deliver_one(settings)
+        Path('/tmp/lecturevault-heartbeat').touch()
+        if not delivered:
             time.sleep(1)
 
 

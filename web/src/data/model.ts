@@ -14,11 +14,12 @@ export type JobInput = { category?: string;
   preset: 'lecture' | 'seminar'; length: 'short' | 'medium' | 'detailed'; instructions: string;
   targetWords?: number; slideLimit?: number | null; apiBase?: string; pdfName?: string; timestamps: boolean; mode?: 'mock' | 'real'; language?: 'ru' | 'en' | 'auto'; sourceAssetId?: string; pdfAssetId?: string; provider?: ProviderId; model?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'
 }
-export type Job = JobInput & { canRetry?: boolean; transcriptAssetId?: string; effortApplied?: boolean; transcriptReused?: boolean; slidesReused?: boolean; slideTextCondensed?: number; slidesPartial?: boolean; recognitionPercent?: number; stageStartedAt?: number; failedStage?: JobStatus; id: string; status: JobStatus; createdAt: number; startedAt?: number; completedAt?: number; attempt: number; createdBy?: string; error?: string; noteId?: string }
+export type Job = JobInput & { canRetry?: boolean; retryNeedsVideo?: boolean; transcriptAssetId?: string; effortApplied?: boolean; transcriptReused?: boolean; slidesReused?: boolean; slideTextCondensed?: number; slidesPartial?: boolean; recognitionPercent?: number; stageStartedAt?: number; failedStage?: JobStatus; id: string; status: JobStatus; createdAt: number; startedAt?: number; completedAt?: number; attempt: number; createdBy?: string; error?: string; noteId?: string }
 export function reuseMaterialsUrl(job: Pick<Job, 'id' | 'courseId' | 'category'>) {
   return '/new?' + new URLSearchParams({ fromJob: job.id, course: job.courseId, folder: job.category ?? '' })
 }
-export type AppState = { version: 1; courses: Course[]; notes: Note[]; jobs: Job[]; expandedCourses: string[]; readerTheme: 'dark' | 'light' }
+export type Transcription = { transcriptionProvider?: 'local' | 'openrouter' | 'openai'; transcriptionHost?: string; transcriptionTarget?: string; transcriptionAllowed?: boolean }
+export type AppState = Transcription & { version: 1; courses: Course[]; notes: Note[]; jobs: Job[]; expandedCourses: string[]; readerTheme: 'dark' | 'light' }
 
 export const STORAGE_KEY = 'lecturevault.library.v1'
 export const STAGES = [

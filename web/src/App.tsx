@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Download, FileInput, FileText, FileX, Folder, ListOrdered, LoaderCircle, PanelLeftClose, Plus, Search, Upload, X, XCircle } from 'lucide-react'
 import { Button } from './components/ui/button'
@@ -10,7 +10,10 @@ import { PageHeading } from './components/ui/page-heading'
 import { ProgressMeter } from './components/ui/progress-meter'
 import { UploadPopup, type UploadNotice } from './components/upload-popup'
 import { ActivityRail, WorkspaceHeader, ReaderActions, ReaderInspector } from './components/workspace'
-import { library, useLibrary, useSession } from './data/store'
+import { library, useLibrary, useLibraryActionError, useLibrarySyncError, useSession } from './data/store'
+import { ApiError } from './data/api'
+import { TranscriptionNotice } from './components/transcription-notice'
+import { videoFileError } from './lib/video-file'
 import { CreateNotePage, type GenerationDraft } from './components/create-note'
 import { CourseIcon, IconPicker, DirectoryRow, CategoryMenu, type CategoryAction, NoteActions, NoteBranches, CategoryOptions, childFolders, folderLink } from './components/organization'
 import { CategoryDropArea, CategoryExplorer, NoteMoveProvider } from './components/note-move'
@@ -32,6 +35,8 @@ const emptyOutline: TocEntry[] = []
 
 export default function App() {
   const savedState = useLibrary()
+  const actionError = useLibraryActionError()
+  const syncError = useLibrarySyncError()
   const session = useSession()
   const generationDraft = useMemo<{ current: GenerationDraft }>(() => ({ current: {} }), [session.user?.id])
   const [uploadNotice, setUploadNotice] = useState<UploadNotice>()
@@ -76,7 +81,7 @@ export default function App() {
   const entries = outline && outline.id === noteId && outline.markdown === noteMarkdown ? outline.entries : emptyOutline
   const hasSource = Boolean(activeNote?.jobId && state.jobs.some(job => job.id === activeNote.jobId))
   const hasReaderContext = entries.length > 0 || hasSource
-  const hasContext = activeNote && !isEditing && contextOpen && hasReaderContext
+  const hasContext = activeNote?.contentLoaded && !isEditing && contextOpen && hasReaderContext
 
 
   useEffect(() => {
@@ -86,9 +91,6 @@ export default function App() {
     window.addEventListener('focus', tick)
     return () => { window.clearInterval(timer); window.removeEventListener('focus', tick) }
   }, [activeJobs.length])
-  useEffect(() => {
-    if (activeNote && (!activeNote.contentLoaded || !isEditing)) void library.loadNote(activeNote.id, !isEditing)
-  }, [activeNote?.id, activeNote?.revision, isEditing])
   useLayoutEffect(() => {
     if (!/^\/notes\/[^/]+$/.test(location.pathname)) window.scrollTo({ top: 0, behavior: 'instant' })
   }, [location.pathname])
@@ -106,7 +108,7 @@ export default function App() {
     // Direct links to a document should reveal its location in the explorer.
     if (activeCourse && (activeNote || activePath) && !savedState.expandedCourses.includes(activeCourse.id)) library.toggleCourse(activeCourse.id)
   }, [activeNote?.id, activePath, activeCourse?.id])
-  useEffect(() => { document.title = `${activeNote?.title ?? (isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека')} · LectureVault` }, [activeNote, activeCourse, activePath, isNew, isQueue, isSettings])
+  useEffect(() => { document.title = `${activeNote?.title ?? (isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека')} · LectureVault` }, [activeNote, activeCourse, activePath, isNew, isImport, isQueue, isSettings])
   useEffect(() => {
     if (!mobileNav) return
     const desktop = window.matchMedia('(min-width: 768px)')
@@ -254,8 +256,9 @@ export default function App() {
       <aside id="course-navigator" className="sidebar left desktop-sidebar">{sidebar}</aside>
       <main className={`center main-content ${activeNote ? 'reader-page' : activeCourse ? 'category-page' : 'section-page'}`} id="main-content">
         <WorkspaceHeader label={activeNote ? `${activeNote.title}.md` : isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека'} mode={activeNote ? isEditing ? 'Редактирование' : 'Чтение' : ''} onOpenNavigation={() => setMobileNav(true)} breadcrumbs={isQueue || isSettings ? <span className="global-location">LectureVault</span> : <><Link to={basePath || '/'}>Библиотека</Link>{activeCourse && <><ChevronRight size={12} />{activeNote || activePath ? <Link to={folderLink(activeCourse.id)}>{activeCourse.title}</Link> : <span aria-current="page" title={activeCourse.title}>{activeCourse.title}</span>}
-          {activePath.split('/').filter(Boolean).map((name,i,parts) => <Fragment key={i}><ChevronRight size={12}/>{!activeNote && i === parts.length - 1 ? <span aria-current="page" title={name}>{name}</span> : <Link title={name} to={folderLink(activeCourse.id,parts.slice(0,i+1).join('/'))}>{name}</Link>}</Fragment>)}</>}{!activeCourse && (isNew || isImport || isQueue || isSettings) && <><ChevronRight size={12} /><span>{isNew ? 'Новый конспект' : isImport ? 'Импорт Markdown' : isSettings ? 'Настройки' : 'Очередь заданий'}</span></>}</>} actions={activeNote && !isEditing ? <ReaderActions note={activeNote} contextAvailable={hasReaderContext} onEdit={activeCourse?.role !== 'viewer' ? () => navigate(`/notes/${activeNote.id}/edit`) : undefined} onDelete={canDeleteNote(activeCourse, activeNote, session.user?.id) ? () => { if (window.confirm('Удалить эту заметку? Это действие нельзя отменить.')) void library.deleteNote(activeNote.id).then(() => navigate(folderLink(activeNote.courseId, activeNote.category))).catch(library.reportError) } : undefined} contextOpen={contextOpen} onToggleContext={() => setContextOpen(!contextOpen)} /> : undefined} />
-        {library.getError() && <div className="storage-error" role="alert">{library.getError()}</div>}
+          {activePath.split('/').filter(Boolean).map((name,i,parts) => <Fragment key={i}><ChevronRight size={12}/>{!activeNote && i === parts.length - 1 ? <span aria-current="page" title={name}>{name}</span> : <Link title={name} to={folderLink(activeCourse.id,parts.slice(0,i+1).join('/'))}>{name}</Link>}</Fragment>)}</>}{!activeCourse && (isNew || isImport || isQueue || isSettings) && <><ChevronRight size={12} /><span>{isNew ? 'Новый конспект' : isImport ? 'Импорт Markdown' : isSettings ? 'Настройки' : 'Очередь заданий'}</span></>}</>} actions={activeNote?.contentLoaded && !isEditing ? <ReaderActions note={activeNote} contextAvailable={hasReaderContext} onEdit={activeCourse?.role === 'owner' || activeCourse?.role === 'editor' ? () => navigate(`/notes/${activeNote.id}/edit`) : undefined} onDelete={canDeleteNote(activeCourse, activeNote, session.user?.id) ? () => { if (window.confirm('Удалить эту заметку? Это действие нельзя отменить.')) void library.deleteNote(activeNote.id).then(() => navigate(folderLink(activeNote.courseId, activeNote.category))).catch(library.reportError) } : undefined} contextOpen={contextOpen} onToggleContext={() => setContextOpen(!contextOpen)} /> : undefined} />
+        {syncError && <div className="storage-error" role="alert">{syncError} <button type="button" className="inline-action" onClick={() => void library.tick()}>Обновить список</button></div>}
+        {actionError && <div className="storage-error" role="alert">{actionError} <button type="button" className="inline-action" onClick={library.dismissError}>Закрыть сообщение</button></div>}
         <div className="content-body">
           <Routes>
             <Route path="/invite" element={<Invitation />} />
@@ -265,8 +268,8 @@ export default function App() {
             <Route path="/import" element={<Suspense fallback={<p role="status">Открываем импорт…</p>}><MarkdownImportPage state={state}/></Suspense>} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/queue" element={<QueuePage state={state} startNew={() => navigate('/new')} />} />
-            <Route path="/notes/:id/edit" element={activeNote && activeNote.contentLoaded === false ? <p role="status">Открываем заметку…</p> : activeNote ? <Suspense fallback={<p role="status">Открываем редактор…</p>}><NoteEditor key={activeNote.id} note={activeNote} canEdit={activeCourse?.role !== 'viewer'} ownsCourse={activeCourse?.role === 'owner'} /></Suspense> : <NotFound />} />
-            <Route path="/notes/:id" element={<ReaderPage state={state} entries={entries} onOutline={updateOutline} />} />
+            <Route path="/notes/:id/edit" element={<NoteRoute note={activeNote} editing>{activeNote && (activeCourse ? <Suspense fallback={<p role="status">Открываем редактор…</p>}><NoteEditor key={activeNote.id} note={activeNote} canEdit={activeCourse.role === 'owner' || activeCourse.role === 'editor'} ownsCourse={activeCourse.role === 'owner'} /></Suspense> : <p role="status">Ожидаем сведения о правах на редактирование категории.</p>)}</NoteRoute>} />
+            <Route path="/notes/:id" element={<NoteRoute note={activeNote}>{activeNote && <ReaderPage note={activeNote} state={state} entries={entries} onOutline={updateOutline} />}</NoteRoute>} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </div>
@@ -390,9 +393,10 @@ function CoursePage({ state, startNew, addFolder, manage }: {
 }) {
   const { id } = useParams()
   const [params] = useSearchParams()
+  const syncError = useLibrarySyncError()
   const course = state.courses.find(c => c.id === id)
   const path = params.get('folder') || ''
-  if (!course || (path && !course.folders?.includes(path))) return <NotFound/>
+  if (!course || (path && !course.folders?.includes(path))) return syncError ? <p role="status">Сведения о категории обновятся при подключении к серверу.</p> : <NotFound/>
   const folders = childFolders(course, path)
   const notes = state.notes.filter(n => n.courseId === id && (n.category || '') === path)
   const pending = state.jobs.filter(j => j.courseId === id && (j.category || '') === path && (isQueued(j) || isActive(j)))
@@ -454,7 +458,7 @@ function QueuePage({ state, startNew }: { state: AppState; startNew: () => void 
         const toggle = () => setOverrides(current => ({...current, [job.id]: !expanded}))
         const ownsJob = job.createdBy === session.user?.id
         const canWrite = state.courses.some(course => course.id === job.courseId && course.role !== 'viewer')
-        const canRetry = job.status === 'failed' && job.canRetry && ownsJob && canWrite
+        const canRetry = job.status === 'failed' && (job.canRetry || job.retryNeedsVideo) && ownsJob && canWrite
         const canReuse = canWrite && !job.noteId && job.transcriptAssetId && !isActive(job) && !isQueued(job) && !canRetry
         const blockingCliJob = job.status === 'waiting_generation' && state.jobs.find(other =>
           other.id !== job.id && other.createdBy === job.createdBy && other.mode === 'real'
@@ -470,7 +474,7 @@ function QueuePage({ state, startNew }: { state: AppState; startNew: () => void 
           <div className="job-actions">
             {job.status === 'ready' && job.noteId && state.notes.some(n => n.id === job.noteId) && <Button asChild size="sm" variant="outline"><Link to={`/notes/${job.noteId}`}>Открыть<ArrowRight size={14}/></Link></Button>}
             {isQueued(job) && ownsJob && <Button size="sm" variant="ghost" onClick={() => void library.cancel(job.id).catch(library.reportError)}>Отменить</Button>}
-            {canRetry && <Button size="sm" variant="outline" onClick={() => void library.retry(job.id).catch(library.reportError)}>Повторить</Button>}
+            {canRetry && <RetryJob job={job} state={state}/>}
             {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}>Создать конспект</Link></Button>}
             {job.status === 'failed' && !canRetry && !canReuse && job.mode === 'real' && ownsJob && canWrite && <Button asChild size="sm" variant="outline"><Link to={'/new?course=' + job.courseId + (job.category ? '&folder=' + encodeURIComponent(job.category) : '')}>Новое задание</Link></Button>}
             {job.transcriptAssetId && <Button asChild size="sm" variant="outline"><a href={'/api/assets/' + job.transcriptAssetId} download><Download size={14}/>Расшифровка</a></Button>}
@@ -482,13 +486,68 @@ function QueuePage({ state, startNew }: { state: AppState; startNew: () => void 
   </>
 }
 
-function ReaderPage({ state, entries, onOutline, basePath = '' }: { state: AppState; entries: TocEntry[]; onOutline: (entries: TocEntry[]) => void; basePath?: string }) {
-  const { id } = useParams()
-  const note = state.notes.find(n => n.id === id)
+function RetryJob({ job, state }: { job: Job; state: AppState }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const transcribes = job.retryNeedsVideo || (job.mode === 'real' && !job.transcriptAssetId)
+  const blocked = transcribes && state.transcriptionAllowed === false
+  async function retry(file?: File) {
+    if (busy || blocked || (job.retryNeedsVideo && !file)) return
+    const invalid = file && videoFileError(file)
+    if (invalid) { setError(invalid); return }
+    setBusy(true); setError('')
+    try { await library.retry(job.id, state.transcriptionTarget ?? 'local', file) }
+    catch (error) { setError((error as Error).message) }
+    finally { setBusy(false) }
+  }
+  return <div className="job-retry">
+    {transcribes && <TranscriptionNotice transcriptionProvider={state.transcriptionProvider} transcriptionHost={state.transcriptionHost} transcriptionAllowed={state.transcriptionAllowed} retry={job.failedStage === 'transcribing'}/>}
+    {job.mode === 'real' && job.failedStage === 'generating' && <p className="field-hint">Повтор заново отправит материалы модели. Если провайдер тарифицирует запросы, ранее обработанные фрагменты могут быть оплачены повторно.</p>}
+    {job.retryNeedsVideo && <>
+      <p className="field-hint">Для повтора выберите исходное видео. Параметры задания{job.pdfName ? ' и презентация' : ''} сохранятся.</p>
+      <input hidden ref={input} type="file" accept=".mp4,.mkv,.mov,.webm" aria-label="Исходное видео для повтора" onChange={event => {
+        const file = event.target.files?.[0]
+        event.target.value = ''
+        if (file) void retry(file)
+      }}/>
+    </>}
+    <Button size="sm" variant="outline" disabled={busy || blocked} onClick={() => job.retryNeedsVideo ? input.current?.click() : void retry()}>
+      {busy ? 'Отправляем…' : job.retryNeedsVideo ? 'Выбрать видео и повторить' : 'Повторить'}
+    </Button>
+    {error && <p className="field-error" role="alert">{error}</p>}
+  </div>
+}
+
+function NoteRoute({ note, editing = false, children }: { note?: Note; editing?: boolean; children: ReactNode }) {
+  const { id = '' } = useParams()
+  const [attempt, setAttempt] = useState(0)
+  const [failure, setFailure] = useState<{ id: string; error: Error }>()
+  useEffect(() => {
+    let active = true
+    setFailure(undefined)
+    if (!editing || !note?.contentLoaded) {
+      void library.loadNote(id, true).catch((error: Error) => { if (active) setFailure({ id, error }) })
+    }
+    return () => { active = false }
+  }, [id, note?.revision, editing, attempt])
+  if (failure?.id === id) {
+    const unavailable = failure.error instanceof ApiError && [403, 404].includes(failure.error.status)
+    return <div className="quiet-empty">
+      <h1>{unavailable ? 'Заметка недоступна' : 'Не удалось открыть заметку'}</h1>
+      <p role="alert">{unavailable ? 'Заметка удалена или доступ к категории закрыт.' : failure.error.message}</p>
+      <div className="page-actions">
+        <Button variant="outline" onClick={() => setAttempt(value => value + 1)}>Повторить</Button>
+        <Button asChild variant="ghost"><Link to="/">В библиотеку</Link></Button>
+      </div>
+    </div>
+  }
+  return note?.contentLoaded ? children : <p role="status">Открываем заметку…</p>
+}
+
+function ReaderPage({ note, state, entries, onOutline, basePath = '' }: { note: Note; state: AppState; entries: TocEntry[]; onOutline: (entries: TocEntry[]) => void; basePath?: string }) {
   const [mobileToc, setMobileToc] = useState(false)
-  useEffect(() => { setMobileToc(false) }, [id])
-  if (!note) return <NotFound />
-  if (note.contentLoaded === false) return <p role="status">Открываем заметку…</p>
+  useEffect(() => { setMobileToc(false) }, [note.id])
   const job = state.jobs.find(j => j.id === note.jobId)
   return <><div className="reader-heading"><h1>{note.title}</h1><div className="reader-info"><div className="reader-meta"><time dateTime={new Date(note.createdAt).toISOString()}>{formatDate(note.createdAt)}</time>{job?.pdfAssetId && <Link to={{ hash: '#presentation' }}>Презентация</Link>}{note.origin !== 'manual' && <span>{note.isMock ? 'Учебный пример' : job?.provider ? `Из видео · ${PROVIDER_NAMES[job.provider]}` : 'Из видео'}</span>}</div></div></div>{!basePath && note.isMock && <p className="reader-demo">Учебный пример. Содержимое источника не анализировалось.</p>}{entries.length > 0 && <div className="mobile-toc"><button aria-expanded={mobileToc} onClick={() => setMobileToc(!mobileToc)}><ListOrdered size={16} />Оглавление<ChevronDown size={15} /></button>{mobileToc && <QuartzToc entries={entries} onNavigate={() => setMobileToc(false)} />}</div>}<QuartzArticle onOutline={onOutline} title={note.title} markdown={note.markdown} />{job?.pdfAssetId && <Presentation key={job.pdfAssetId} asset={job.pdfAssetId} embedded={note.markdown.includes(`/api/assets/${job.pdfAssetId}/slides/`)} name={job.pdfName ?? "Слайды.pdf"} />}{job && <details className="mobile-context mobile-source"><summary>Материалы и параметры</summary><SourceDetails note={note} state={state}/></details>}<Link className="back-link" to={folderLink(note.courseId, note.category)}><ArrowLeft size={15} />К категории</Link></>
 }

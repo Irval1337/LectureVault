@@ -375,13 +375,17 @@ def test_legacy_video_storage_conversion_and_removal(env, monkeypatch):
     client, settings, _, _ = env
     cid = course(client)
     fail_speech = True
+    linked_note = None
 
     def rpc(_settings, _service, endpoint, _body, **_kwargs):
+        nonlocal linked_note
         if endpoint == '/providers/status':
             return {'providers': [{'id': 'openai', 'connected': True}]}
         assert endpoint == '/transcribe'
         if fail_speech:
             raise worker.JobError('NO_SPEECH', 'Недостаточно речи.')
+        assert linked_note is None
+        linked_note = note(client, cid, '[Исходная запись](' + source_url + ')')
         return {'text': 'A durable transcript'}
 
     monkeypatch.setattr(worker, 'rpc', rpc)
@@ -395,7 +399,8 @@ def test_legacy_video_storage_conversion_and_removal(env, monkeypatch):
     source_url = '/api/assets/' + source_id
     conversion_url = '/api/storage/assets/' + source_id + '/archive'
     assert client.get(source_url).content == VIDEO
-    assert any(item['id'] == source_id and item['canArchive'] for item in client.get('/api/storage').json()['items'])
+    first_item = next(item for item in client.get('/api/storage').json()['items'] if item['id'] == source_id)
+    assert first_item['canArchive'] and not first_item['archiveHasTranscript']
     client.post(conversion_url).raise_for_status()
     assert client.delete('/api/storage/assets/' + source_id).status_code == 409
     assert client.post('/api/jobs/' + job_id + '/retry').status_code == 409
@@ -405,6 +410,32 @@ def test_legacy_video_storage_conversion_and_removal(env, monkeypatch):
 
     fail_speech = False
     client.post(conversion_url).raise_for_status()
+    worker.archive_video(settings, worker.claim_video_archive(settings))
+    protected = client.get('/api/jobs/' + job_id).json()
+    assert protected['sourceAssetId'] == source_id and client.get(source_url).content == VIDEO
+    assert client.get('/api/assets/' + protected['transcriptAssetId']).text == 'A durable transcript'
+    assert client.post(conversion_url).status_code == 409
+    client.delete('/api/notes/' + linked_note['id']).raise_for_status()
+    existing = {'X-LectureVault-STT': 'existing'}
+    item = next(item for item in client.get('/api/storage').json()['items'] if item['id'] == source_id)
+    assert item['canArchive'] and item['archiveHasTranscript']
+    with connect(settings) as db:
+        path = Path(db.execute('SELECT path FROM assets WHERE id=?', (protected['transcriptAssetId'],)).fetchone()[0])
+    offline = path.with_suffix('.offline')
+    path.rename(offline)
+    assert client.post(conversion_url, headers=existing).status_code == 409
+    settings.stt_provider = 'openrouter'
+    assert client.post(conversion_url, headers=existing).status_code == 409
+    offline.rename(path)
+    client.post(conversion_url, headers=existing).raise_for_status()
+    with connect(settings) as db:
+        pending = job_json(db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone())
+    assert pending['archiveExistingOnly'] and pending['archiveSttProvider'] is None and pending['archiveSttDestination'] is None
+    path.rename(offline)
+    worker.archive_video(settings, worker.claim_video_archive(settings))
+    assert client.get(source_url).content == VIDEO
+    offline.rename(path)
+    client.post(conversion_url, headers=existing).raise_for_status()
     worker.archive_video(settings, worker.claim_video_archive(settings))
     state = client.get('/api/jobs/' + job_id).json()
     assert state['status'] == 'failed' and state['canRetry'] and 'sourceAssetId' not in state
@@ -432,23 +463,182 @@ def test_legacy_video_storage_conversion_and_removal(env, monkeypatch):
 def test_failed_recognition_and_cancellation_release_temporary_video(env, monkeypatch):
     client, settings, _, _ = env
     cid = course(client)
+    restored = False
 
     def rpc(_settings, _service, endpoint, _body, **_kwargs):
         if endpoint == '/providers/status':
             return {'providers': [{'id': 'openai', 'connected': True}]}
-        assert endpoint == '/transcribe'
-        return {'text': ''}
+        return {'/transcribe': {'text': 'Full lecture transcript' if restored else ''},
+                '/slides': {'text': 'Original slides', 'pages': 1},
+                '/generate': {'markdown': 'Lecture notes from the second attempt'}}[endpoint]
 
     monkeypatch.setattr(worker, 'rpc', rpc)
     cancelled = submit(client, cid)
     client.post('/api/jobs/' + cancelled + '/cancel').raise_for_status()
     assert not list(settings.jobs.rglob('*.mp4'))
     failed = submit(client, cid)
+    route = '/api/jobs/' + failed
+    pdf = client.get(route).json()['pdfAssetId']
     worker.run_job(settings, worker.claim(settings))
     job = client.get('/api/jobs/' + failed).json()
-    assert job['status'] == 'failed' and job['errorCode'] == 'NO_SPEECH' and not job['canRetry']
+    assert job['status'] == 'failed' and job['errorCode'] == 'NO_SPEECH' and job['retryNeedsVideo'] and not job['canRetry']
     assert 'sourceAssetId' not in job and not list(settings.jobs.rglob('*.mp4'))
     assert client.get('/api/storage').json()['temporary'] == 0
+
+    upload = {'video': ('lecture.mp4', VIDEO)}
+    assert client.post(route + '/retry').status_code == 409
+    assert client.post(route + '/retry', files={'video': ('lecture.mp4', b'')}).status_code == 422
+    quota = settings.user_quota
+    settings.user_quota = len(PDF)
+    assert client.post(route + '/retry', files=upload).status_code == 507
+    settings.user_quota = quota
+    assert not list(settings.jobs.rglob('*.mp4')) and client.get(route).json()['attempt'] == 0
+    client.post(route + '/retry', files=upload).raise_for_status()
+    assert client.post(route + '/retry', files=upload).status_code == 409
+    assert client.get('/api/storage').json()['temporary'] == len(VIDEO)
+    restored = True
+    worker.run_recognition(settings, worker.claim(settings, 'speech'))
+    worker.run_job(settings, worker.claim(settings, 'generation'))
+    final = client.get(route).json()
+    assert final['status'] == 'ready' and final['attempt'] == 1 and final['pdfAssetId'] == pdf
+    assert not list(settings.jobs.rglob('*.mp4')) and len(client.get('/api/state').json()['notes']) == 1
+
+
+def test_external_transcription_permissions_and_interrupted_archive(env, monkeypatch):
+    client, settings, _, _ = env
+    cid = course(client)
+    calls = []
+
+    def rpc(_settings, _service, endpoint, _body, **_kwargs):
+        calls.append(endpoint)
+        return {'/providers/status': {'providers': [{'id': 'openai', 'connected': True}]},
+                '/transcribe': {'text': 'Full lecture transcript'}}[endpoint]
+
+    monkeypatch.setattr(worker, 'rpc', rpc)
+    saved = submit(client, cid)
+    worker.run_recognition(settings, worker.claim(settings, 'speech'))
+    failed = submit(client, cid)
+    legacy = submit(client, cid)
+    with connect(settings) as db:
+        db.execute("UPDATE jobs SET status='failed' WHERE id IN (?,?)", (failed, legacy))
+        db.execute("UPDATE jobs SET payload=json_remove(payload,'$.temporaryVideo') WHERE id=?", (legacy,))
+    worker.release_temporary_video(settings, failed)
+    settings.stt_provider = 'openrouter'
+    state = client.get('/api/state').json()
+    assert state['transcriptionProvider'] == 'openrouter' and not state['transcriptionAllowed']
+    assert state['transcriptionHost'] == settings.stt_host
+    assert state['transcriptionTarget'] == settings.stt_target
+    metadata = {'title': 'Updated notes', 'courseId': cid, 'provider': 'openai', 'model': 'test'}
+    upload = {'video': ('lecture.mp4', VIDEO)}
+    archive = '/api/storage/assets/' + client.get('/api/jobs/' + legacy).json()['sourceAssetId'] + '/archive'
+    calls.clear()
+    previous = {'X-LectureVault-STT': state['transcriptionTarget']}
+    retry = '/api/jobs/' + failed + '/retry'
+    actions = [('/api/jobs', {'data': {'metadata': json.dumps(metadata)}, 'files': upload}), (retry, {'files': upload}), (archive, {})]
+    for route, fields in actions:
+        assert client.post(route, headers=previous, **fields).status_code == 403
+    assert not calls
+    client.post('/api/jobs', data={'metadata': json.dumps({**metadata, 'reuseJobId': saved})}).raise_for_status()
+    with connect(settings) as db:
+        db.execute("UPDATE jobs SET status='failed' WHERE id=?", (saved,))
+    client.post('/api/jobs/' + saved + '/retry').raise_for_status()
+    with connect(settings) as db:
+        assert job_json(db.execute('SELECT * FROM jobs WHERE id=?', (saved,)).fetchone())['sttProvider'] is None
+
+    settings.stt_allowed_emails = {'author@example.com'}
+    monkeypatch.setenv('LV_STT_BASE_URL', 'https://speech.example.com/v1')
+    confirmed = {'X-LectureVault-STT': client.get('/api/state').json()['transcriptionTarget']}
+    assert confirmed != previous
+    calls.clear()
+    for route, fields in actions:
+        assert client.post(route, **fields).status_code == 409
+        mismatch = client.post(route, headers=previous, **fields)
+        assert mismatch.status_code == 409 and 'получателя' in mismatch.json()['detail']
+    assert not calls and client.get('/api/jobs/' + failed).json()['attempt'] == 0
+    created = client.post('/api/jobs', headers=confirmed, data={'metadata': json.dumps(metadata)}, files=upload).raise_for_status().json()['id']
+    client.post(retry, headers=confirmed, files=upload).raise_for_status()
+    client.post(archive, headers=confirmed).raise_for_status()
+    assert worker.claim_video_archive(settings)['id'] == legacy
+    with connect(settings) as db:
+        retried = job_json(db.execute('SELECT * FROM jobs WHERE id=?', (failed,)).fetchone())
+        assert retried['sttProvider'] == 'openrouter' and retried['sttDestination'] == settings.stt_destination
+        new = job_json(db.execute('SELECT * FROM jobs WHERE id=?', (created,)).fetchone())
+        assert new['sttProvider'] == 'openrouter' and new['sttDestination'] == settings.stt_destination
+        db.execute("UPDATE jobs SET status='transcribing' WHERE id=?", (failed,))
+    worker.recover_interrupted(settings)
+    result = client.get('/api/jobs/' + failed).json()
+    assert result['errorCode'] == 'INTERRUPTED' and 'оплат' in result['error'] and result['retryNeedsVideo']
+    assert worker.claim_video_archive(settings) is None
+    with connect(settings) as db:
+        archived = job_json(db.execute('SELECT * FROM jobs WHERE id=?', (legacy,)).fetchone())
+        assert archived['videoArchive'] == 'failed' and 'оплат' in archived['videoArchiveError']
+        assert archived['archiveSttDestination'] == settings.stt_destination
+
+
+def test_retry_recovers_when_saved_transcript_bytes_are_missing(env, monkeypatch):
+    client, settings, _, _ = env
+    cid = course(client)
+
+    def rpc(_settings, _service, endpoint, _body, **_kwargs):
+        return {'/providers/status': {'providers': [{'id': 'openai', 'connected': True}]},
+                '/transcribe': {'text': 'Full lecture transcript'},
+                '/slides': {'text': 'Course slides', 'pages': 1},
+                '/generate': {'markdown': 'Lecture notes'}}[endpoint]
+
+    monkeypatch.setattr(worker, 'rpc', rpc)
+    route = '/api/jobs/' + submit(client, cid)
+    worker.run_recognition(settings, worker.claim(settings, 'speech'))
+    transcript = client.get(route).json()['transcriptAssetId']
+    with connect(settings) as db:
+        Path(db.execute('SELECT path FROM assets WHERE id=?', (transcript,)).fetchone()[0]).unlink()
+    worker.run_job(settings, worker.claim(settings, 'generation'))
+    failed = client.get(route).json()
+    assert failed['errorCode'] == 'SOURCE_MISSING' and failed['retryNeedsVideo'] and not failed['canRetry']
+    client.post(route + '/retry', files={'video': ('lecture.mp4', VIDEO)}).raise_for_status()
+    assert 'transcriptAssetId' not in client.get(route).json()
+    worker.run_recognition(settings, worker.claim(settings, 'speech'))
+    worker.run_job(settings, worker.claim(settings, 'generation'))
+    assert client.get(route).json()['status'] == 'ready'
+
+
+def test_upload_staging_and_late_audio_cleanup(env, monkeypatch):
+    from backend import api
+
+    client, settings, _, _ = env
+    cid = course(client)
+    target = note(client, cid)
+
+    def expire_upload(_settings, _course, item, _root):
+        path = Path(item.path)
+        media.collect_storage_garbage(settings)
+        assert path.is_file()
+        with connect(settings) as db:
+            db.execute('UPDATE file_leases SET expires=0 WHERE path=?', (str(path),))
+        media.collect_storage_garbage(settings)
+        assert not path.exists()
+
+    monkeypatch.setattr(api, 'index_matching_legacy_uploads', expire_upload)
+    response = client.post(f'/api/notes/{target["id"]}/assets', files={'file': ('slide.png', IMAGE)})
+    assert response.status_code == 409
+    with connect(settings) as db:
+        assert db.execute('SELECT count(*) FROM file_leases').fetchone()[0] == 0
+        assert db.execute('SELECT count(*) FROM assets').fetchone()[0] == 0
+
+    job_id = uid()
+    directory = settings.jobs / job_id
+    directory.mkdir()
+    wav = directory / 'recognition.wav'
+    wav.write_bytes(b'late audio')
+    with connect(settings) as db:
+        sender = db.execute('SELECT owner_id FROM courses WHERE id=?', (cid,)).fetchone()[0]
+        db.execute("""INSERT INTO jobs(id,course_id,created_by,payload,status,created_at)
+            VALUES (?,?,?,'{"videoArchive":"processing"}','failed',?)""", (job_id, cid, sender, now()))
+    worker.collect_finished_media(settings)
+    assert wav.is_file()
+    with connect(settings) as db:
+        db.execute("UPDATE jobs SET payload=json_set(payload,'$.videoArchive','failed') WHERE id=?", (job_id,))
+    worker.collect_finished_media(settings)
+    assert not wav.exists()
 
 
 @pytest.mark.parametrize('revoked_during', ('normalization', 'recognition'))

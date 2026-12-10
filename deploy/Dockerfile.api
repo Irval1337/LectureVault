@@ -2,12 +2,24 @@ FROM python:3.12-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY backend/requirements.lock /tmp/requirements.lock
-RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.lock && groupadd -g 10001 lecturevault && useradd -u 10001 -g 10001 -m lecturevault && mkdir -p /data /jobs /backups /secrets/media /secrets/providers /secrets/auth && chown -R 10001:10001 /data /jobs /backups /secrets
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.lock && groupadd -g 10001 lecturevault && useradd -u 10001 -g 10001 -m lecturevault && mkdir -p /data /jobs /backups /secrets/media /secrets/providers /secrets/auth /secrets/stt && chown -R 10001:10001 /data /jobs /backups /secrets
 FROM runtime AS api
 COPY backend/ /app/backend/
 COPY fixtures/demo-note.md /app/fixtures/demo-note.md
 USER 10001:10001
 CMD ["python", "-m", "uvicorn", "backend.api:app", "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]
+
+FROM runtime AS media-remote
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg poppler-utils libgomp1 && rm -rf /var/lib/apt/lists/*
+COPY backend/transcript.py /app/backend/transcript.py
+COPY runner/ /app/runner/
+ENV RUNNER_KIND=media
+USER 10001:10001
+CMD ["python", "-m", "uvicorn", "runner.server:app", "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]
+
+# Keep remote targets above the model downloads for the legacy Docker builder too.
+FROM media-remote AS media-openrouter
+FROM media-remote AS media-openai
 
 FROM python:3.12-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254 AS whisper-build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake curl ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -19,13 +31,8 @@ RUN mkdir /models \
  && curl -fL --retry 4 https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin -o /models/ggml-silero-v5.1.2.bin \
  && echo '29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf  /models/ggml-silero-v5.1.2.bin' | sha256sum -c -
 
-FROM runtime AS media
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg poppler-utils libgomp1 && rm -rf /var/lib/apt/lists/*
+FROM media-remote AS media
 COPY --from=whisper-build /src/build/bin/whisper-cli /opt/whisper/bin/whisper-cli
 COPY --from=whisper-build /models/ /opt/models/
-COPY backend/transcript.py /app/backend/transcript.py
-COPY runner/ /app/runner/
-ENV RUNNER_KIND=media
-USER 10001:10001
-CMD ["python", "-m", "uvicorn", "runner.server:app", "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]
+
+FROM media AS media-local

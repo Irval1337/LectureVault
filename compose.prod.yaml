@@ -1,4 +1,6 @@
 # Use together with compose.yaml and a private .env.production. No demo/dev inbox.
+x-cpu: &cpu ${LV_SERVICE_CPUS:-1}
+
 x-production: &production
   LV_ENV: production
   LV_PUBLIC_URL: https://${LV_DOMAIN:?Set LV_DOMAIN}
@@ -16,10 +18,23 @@ services:
     ports: !reset []
   api:
     environment: *production
+    cpus: *cpu
+  operator:
+    environment: *production
   worker:
     environment: *production
+    cpus: *cpu
   mailer:
     environment: *production
+    cpus: *cpu
+  media:
+    cpus: ${LV_MEDIA_CPUS:-1}
+  providers:
+    cpus: *cpu
+    build:
+      no_cache: false
+      args:
+        LV_CODEX_VERSION: ${LV_CODEX_VERSION:-0.172.0}
   mailpit:
     profiles: [development]
     ports: !reset []
@@ -40,6 +55,12 @@ services:
     mem_limit: 256m
     pids_limit: 128
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "nc", "-z", "-w", "2", "127.0.0.1", "8443"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
     logging: {driver: json-file, options: {max-size: "5m", max-file: "2"}}
 
 volumes:
