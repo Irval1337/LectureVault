@@ -1,5 +1,6 @@
 import { Loading } from './ui/loading'
 import { PasswordInput } from './ui/password-input'
+import { ErrorNotice } from './ui/error-notice'
 import { ArrowLeft, Clock3 } from 'lucide-react'
 import { Fragment, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
@@ -136,7 +137,7 @@ function AuthScreen() {
           <label className="field-label" htmlFor="auth-confirm">Повторите пароль</label>
           <PasswordInput id="auth-confirm" description="повтор пароля" value={confirm} onChange={e => setConfirm(e.target.value)} autoComplete="new-password" maxLength={128} required aria-invalid={field === 'confirm'} />
         </div>}
-        {(error || session.error) && <p role="alert" className="field-error" id="auth-error">{error || session.error}</p>}
+        {(error || session.error) && <ErrorNotice id="auth-error" message={error || session.error} />}
         {notice && <p role="status" className="auth-notice">{notice}</p>}
         <Button type="submit" className={waiting ? 'mail-countdown' : undefined} disabled={busy || waiting > 0 || (path === '/reset-password' && !token)}>
           {busy ? 'Подождите…' : waiting ? <><Clock3 size={15} />Отправить повторно через {countdown}</> : action}

@@ -5,6 +5,7 @@ import { library } from '../data/store'
 import type { Course } from '../data/model'
 import { Dialog } from './ui/dialog'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { Loading } from './ui/loading'
 
 type Role = 'viewer' | 'editor'
@@ -226,7 +227,7 @@ export function CourseMembers({ course, inherited, onClose }: { course: Course; 
         </form>
       </details>
     </>}
-    {error && <p className="field-error" role="alert">{error}</p>}
+    {error && <ErrorNotice message={error}/>}
     {members && <section className="members-list">
       <h3>Участники <span>{members.length}</span></h3>
       {members.map(member => <div className="member-row" key={member.id}>

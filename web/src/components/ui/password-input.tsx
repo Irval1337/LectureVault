@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentProps } from 'react'
-import { Eye, EyeOff } from 'lucide-react'
+import { Eye } from 'lucide-react'
 
 type Props = Omit<ComponentProps<'input'>, 'type'> & { description?: string }
 
@@ -13,7 +13,9 @@ export function PasswordInput({ description = 'пароль', ...input }: Props)
     <input {...input} type={visible ? 'text' : 'password'} />
     <button className="icon-action" type="button" aria-label={label} title={label} aria-controls={input.id}
       onMouseDown={event => event.preventDefault()} onClick={() => setVisible(value => !value)}>
-      {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+      <Eye size={18} aria-hidden="true">
+        {visible && <path d="M3 3L21 21" />}
+      </Eye>
     </button>
   </div>
 }

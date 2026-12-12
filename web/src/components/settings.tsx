@@ -1,4 +1,5 @@
 import { PasswordInput } from './ui/password-input'
+import { ErrorNotice } from './ui/error-notice'
 import { ArrowLeft } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useLocation, useNavigate, Link } from 'react-router-dom'
@@ -39,7 +40,7 @@ export function SettingsPage() {
     finally { setBusy(false) }
   }
   const message = (area: Feedback['area']) => feedback?.area === area && <>
-    {feedback.error && <p role="alert" className="field-error">{feedback.error}</p>}
+    {feedback.error && <ErrorNotice message={feedback.error}/>}
     {feedback.notice && <p role="status" className="auth-notice">{feedback.notice}</p>}
   </>
   const saveProfile = (event: FormEvent) => {

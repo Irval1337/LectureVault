@@ -6,6 +6,7 @@ import { api } from '../data/api'
 import { library, useLibrary } from '../data/store'
 import { reuseMaterialsUrl, type Job, type Note } from '../data/model'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { Dialog } from './ui/dialog'
 import { ProgressMeter } from './ui/progress-meter'
 import { TranscriptionNotice } from './transcription-notice'
@@ -118,7 +119,9 @@ export function StorageSettings() {
     .filter(({ items, uses }) => !unlinked || (!uses.length && items.every(item => !item.inUse && !item.referenced)))
   return <section className="settings-section storage-settings">
     <h2>Хранилище</h2>
-    {error && !action && <p role="alert" className="field-error">{error} {!storage && <button type="button" className="inline-action" onClick={() => void load()}>Повторить</button>}</p>}
+    {error && !action && <ErrorNotice message={error}>
+      {!storage && <Button type="button" size="sm" variant="outline" onClick={() => void load()}>Повторить</Button>}
+    </ErrorNotice>}
     {notice && <p role="status" className="auth-notice">{notice}</p>}
     {!storage && !error && <Loading />}
     {storage && <>
@@ -209,7 +212,7 @@ export function StorageSettings() {
         <Button variant="ghost" disabled={busy} onClick={() => { setAction(undefined); setError('') }}>Отмена</Button>
         <Button disabled={busy || archiveBlocked} onClick={() => void apply()}>{action?.type === 'archive' ? existingTranscript ? 'Оставить расшифровку' : 'Распознать видео' : 'Удалить файл'}</Button>
       </div>
-      {error && action && <p role="alert" className="field-error">{error}</p>}
+      {error && action && <ErrorNotice message={error}/>}
     </Dialog>
   </section>
 }

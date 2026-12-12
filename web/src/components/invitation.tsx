@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../data/api'
 import { library } from '../data/store'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { PageHeading } from './ui/page-heading'
 
 export const pendingInvite = 'lecturevault.invitation'
@@ -29,6 +30,6 @@ export function Invitation() {
   }
   return <><PageHeading title={course?.title ?? 'Приглашение в категорию'} />
     {course && <p>{course.currentRole === course.role ? 'У вас уже есть доступ. Ваша роль' : 'Ваша роль'} — {course.role === 'owner' ? 'владелец' : course.role === 'editor' ? 'редактор' : 'читатель'}.</p>}
-    {error && <p className="field-error" role="alert">{error}</p>}
+    {error && <ErrorNotice message={error}/>}
     <div className="dialog-actions"><Button variant="ghost" onClick={() => { sessionStorage.removeItem(pendingInvite); navigate('/', {replace:true}) }}>В библиотеку</Button>{course && <Button disabled={busy} onClick={() => void accept()}>{course.role === course.currentRole ? 'Открыть категорию' : 'Принять приглашение'}</Button>}</div></>
 }

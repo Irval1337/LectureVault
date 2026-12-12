@@ -26,6 +26,7 @@ import type { Note } from '../data/model'
 import { clearNoteDraft, holdNoteDraft, otherNoteDrafts, readNoteDraft, removeClosedDraft, writeNoteDraft, type DraftLocation, type NoteDraft } from '../data/note-drafts'
 import { downloadText } from '../lib/utils'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { TabBar } from './ui/tab-bar'
 import { NoteHistory } from './note-history'
 
@@ -289,7 +290,7 @@ function ReadOnlyNote({ note, prefix }: {note: Note; prefix: string}) {
         } catch (e) { setError((e as Error).message) }
       }}>Удалить копию</Button>
     </section>)}
-    {error && <p role="alert">{error}</p>}
+    {error && <ErrorNotice message={error}/>}
     <Link to={`/notes/${note.id}`}>К заметке</Link>
   </div>
 }
@@ -493,17 +494,16 @@ function EditableNote({ note, canEdit, ownsCourse, prefix, draftKey: key }: Edit
         <Button size="sm" variant="outline" disabled={saving} onClick={() => openDraft(draft)}>Открыть копию</Button>
         {copyKey !== prefix && navigator.locks && <Button size="sm" variant="ghost" disabled={saving} onClick={() => void removeCopy(copyKey, draft)}>Удалить копию</Button>}
       </li>)}</ul>
-      {copyError && <p className="field-error" role="alert">{copyError}</p>}
+      {copyError && <ErrorNotice message={copyError}/>}
     </details>}
     <label htmlFor="editor-title" className={headingMatchesTitle ? 'field-hint title-caption' : 'sr-only'}>Название заметки</label>
     <input id="editor-title" className="editor-title" placeholder="Название заметки" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} />
-    {message && <div className="editor-error" role="alert">
-      <p>{message}</p>
+    {message && <ErrorNotice className="editor-error" message={message}>
       {failure.code === 'STORAGE_QUOTA' && ownsCourse && <Link className="inline-action" to={'/settings?course=' + note.courseId + '#storage'} state={{ fromNote: note.id }}>Открыть хранилище</Link>}
       <Button variant="outline" size="sm" onClick={() => downloadText(readEditor.current?.() ?? markdown, `${title || 'Черновик'}.md`)}>Скачать черновик</Button>
       {conflict && <Button variant="outline" size="sm" onClick={() => void compareVersions()}>Сравнить с серверной версией</Button>}
       {conflict && <Button variant="outline" size="sm" onClick={() => void resetToCurrent()}>Загрузить актуальную версию</Button>}
-    </div>}
+    </ErrorNotice>}
     {mergeBase && <section className="editor-merge">
       <h2>Версия на сервере · {mergeBase.revision}</h2><strong>{mergeBase.title}</strong>
       <textarea readOnly aria-label="Markdown на сервере" value={mergeBase.markdown} rows={6}/>

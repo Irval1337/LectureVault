@@ -10,6 +10,7 @@ import { plural } from '../lib/utils'
 import { CategoryOptions, folderLink } from './organization'
 import { QuartzArticle } from './reader'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { PageHeading } from './ui/page-heading'
 
 const MAX_FILES = 25
@@ -262,7 +263,7 @@ export default function MarkdownImportPage({ state }: { state: AppState }) {
         </section>
       </div>}
 
-      {error && <p className="field-error" role="alert">{error}</p>}
+      {error && <ErrorNotice message={error}/>}
       {documents.length > 0 && <div className="import-footer">
         <p className="field-hint">Заметки с тем же названием и текстом в этой категории будут пропущены.</p>
         <Button type="submit" disabled={busy || !validDestination || newCategory}>{saving ? 'Импортируем…' : `Импортировать ${count}`}</Button>

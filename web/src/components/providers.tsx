@@ -5,6 +5,7 @@ import { Settings2 } from 'lucide-react'
 import { api, ApiError } from '../data/api'
 import { PROVIDER_NAMES, type ProviderId } from '../data/model'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { Dialog } from './ui/dialog'
 import { useLibrary, useSession } from '../data/store'
 import { TranscriptionNotice } from './transcription-notice'
@@ -182,7 +183,7 @@ export function ConnectionSettings() {
             {provider.id === 'codex' && waiting ? 'Продолжить вход' : 'Подключить'}
           </Button>}
       </div>)}
-      {error && !activeDialog && !reauth && <p role="alert" className="field-error">{error}</p>}
+      {error && !activeDialog && !reauth && <ErrorNotice message={error}/>}
       {notice && <p role="status" className="auth-notice">{notice}</p>}
     </div>
     <Dialog open={!!activeDialog} onOpenChange={open => { if (!open) closeDialog() }} title={activeDialog === 'openai' ? 'Настроить API' : activeDialog === 'claude' ? 'Подключить Claude Code' : 'Подключить Codex'} description={activeDialog === 'openai' ? 'Сервер с поддержкой OpenAI Chat Completions.' : activeDialog === 'claude' ? 'Используется ключ из консоли Anthropic.' : 'Подтвердите вход в ваш аккаунт на странице OpenAI.'} className="connection-dialog">
@@ -212,10 +213,10 @@ export function ConnectionSettings() {
         {activeDialog === 'openai' && baseUrl.replace(/\/+$/, '') === endpoints[1] && <><label className="field-label" htmlFor="api-workspace">Anthropic Workspace ID · при необходимости</label><input id="api-workspace" value={workspace} maxLength={100} onChange={event => setWorkspace(event.target.value)}/></>}
         <div className="dialog-actions"><Button type="button" variant="ghost" onClick={closeDialog}>Отмена</Button><Button size="sm" disabled={(activeDialog === 'claude' ? !apiKey.trim() : !baseUrl.trim()) || !!busy} type="submit">Сохранить подключение</Button></div>
       </form>}
-      {error && !reauth && <p role="alert" className="field-error">{error}</p>}
+      {error && !reauth && <ErrorNotice message={error}/>}
     </Dialog>
     <Dialog open={reauth} onOpenChange={value => { setReauth(value); if (!value) { setPassword(''); pending.current = null } }} title="Подтвердите пароль" description="Для изменения подключения введите пароль LectureVault.">
-      <form className="auth-form" onSubmit={confirmPassword}><label className="field-label" htmlFor="reauth-password">Пароль LectureVault</label><PasswordInput id="reauth-password" description="пароль LectureVault" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required />{error && <p role="alert" className="field-error">{error}</p>}<Button disabled={!!busy} type="submit">Продолжить</Button></form>
+      <form className="auth-form" onSubmit={confirmPassword}><label className="field-label" htmlFor="reauth-password">Пароль LectureVault</label><PasswordInput id="reauth-password" description="пароль LectureVault" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required />{error && <ErrorNotice message={error}/>}<Button disabled={!!busy} type="submit">Продолжить</Button></form>
     </Dialog>
   </section>
 }
@@ -307,6 +308,8 @@ export function ProviderOptions({ value, onChange, onRefresh, onAvailabilityChan
       {!manual && value.model && !model && <p className="field-hint">Сохранённая модель недоступна. Выберите модель из списка.</p>}
       {provider.catalogError && <p className="field-hint">{provider.catalogError} {manual && 'Введите идентификатор вручную.'}</p>}</div>
       {!!model?.efforts.length && <div><label className="field-label" htmlFor="generation-effort">Глубина рассуждения</label><select id="generation-effort" value={value.effort} onChange={event => onChange({ effort: event.target.value as GenerationOptions['effort'] })}>{model.efforts.map(effort => <option key={effort} value={effort}>{{low:'Низкая',medium:'Средняя',high:'Высокая',xhigh:'Максимальная'}[effort]}</option>)}</select></div>}</div>}
-    {error && <p role="alert" className="field-error">{error} <button type="button" className="inline-action" onClick={onRefresh}>Повторить</button></p>}
+    {error && <ErrorNotice message={error}>
+      <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Повторить</Button>
+    </ErrorNotice>}
   </div>
 }

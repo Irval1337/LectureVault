@@ -24,7 +24,8 @@ export function UploadPopup({ notice, dismiss }: { notice: UploadNotice; dismiss
   const location = useLocation()
   const settled = notice.status === 'queued' || notice.status === 'failed'
   const Icon = notice.status === 'queued' ? Check : notice.status === 'failed' ? CircleAlert : Upload
-  const title = notice.status === 'queued' ? 'Задание в очереди' : notice.status === 'failed' ? 'Не удалось добавить задание' :
+  const retry = notice.status === 'failed' && notice.formUrl.startsWith('/queue?')
+  const title = notice.status === 'queued' ? 'Задание в очереди' : retry ? 'Не удалось повторить задание' : notice.status === 'failed' ? 'Не удалось добавить задание' :
     notice.status === 'uploading' ? 'Загружаем материалы' : notice.uploaded ? 'Файлы загружены. Создаём задание…' : 'Создаём задание…'
 
   return <aside className="upload-popup" aria-label="Загрузка в очередь" data-status={notice.status}>
@@ -41,7 +42,7 @@ export function UploadPopup({ notice, dismiss }: { notice: UploadNotice; dismiss
         <Link to={'/queue?job=' + notice.jobId} onClick={dismiss}>Открыть задание<ArrowRight size={14}/></Link>
       </Button>}
       {notice.status === 'failed' && location.pathname + location.search !== notice.formUrl && <Button asChild size="sm" variant="outline">
-        <Link to={notice.formUrl} onClick={dismiss}>Вернуться к форме<ArrowRight size={14}/></Link>
+        <Link to={notice.formUrl} onClick={dismiss}>{retry ? 'Вернуться к заданию' : 'Вернуться к форме'}<ArrowRight size={14}/></Link>
       </Button>}
       {notice.status === 'failed' && notice.checkQueue && <Button asChild size="sm" variant="outline"><Link to="/queue" onClick={dismiss}>Проверить очередь</Link></Button>}
     </div>

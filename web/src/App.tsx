@@ -1,27 +1,27 @@
 import { Loading } from './components/ui/loading'
 import { Component, Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Download, FileInput, FileText, FileX, Folder, ListOrdered, LoaderCircle, PanelLeftClose, Plus, RotateCcw, Search, Upload, Users, X, XCircle } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Download, FileInput, FileText, FileX, Folder, ListOrdered, LoaderCircle, PanelLeftClose, Plus, Search, Upload, Users, X } from 'lucide-react'
 import { Button } from './components/ui/button'
+import { ErrorNotice } from './components/ui/error-notice'
 import { Brand } from './components/brand'
 import { ActionMenu, openRowActions } from './components/ui/action-menu'
 import { Dialog } from './components/ui/dialog'
 import { TabBar } from './components/ui/tab-bar'
 import { PageHeading } from './components/ui/page-heading'
 import { ProgressMeter } from './components/ui/progress-meter'
-import { trackUpload, UploadPopup, type UploadNotice } from './components/upload-popup'
+import { UploadPopup, type UploadNotice } from './components/upload-popup'
 import { ActivityRail, WorkspaceHeader, ReaderActions, ReaderInspector } from './components/workspace'
 import { library, useLibrary, useLibraryActionError, useLibrarySyncError, useSession } from './data/store'
 import { ApiError } from './data/api'
-import { TranscriptionNotice } from './components/transcription-notice'
-import { videoFileError } from './lib/video-file'
+import { JobFailure, type RetryUploads } from './components/job-failure'
 import { CreateNotePage, type GenerationDraft } from './components/create-note'
 import { folderIndex, groupNotes } from './data/library-index'
 import { editorPath, notePath, noteRoute } from './lib/routes'
 import { CourseIcon, IconPicker, DirectoryRow, CategoryMenu, type CategoryAction, NoteActions, NoteBranches, CategoryOptions, childFolders, folderLink } from './components/organization'
 import { CategoryDropArea, CategoryExplorer, NoteMoveProvider } from './components/note-move'
 import { CourseMembers } from './components/course-members'
-import { ConnectionLink, ProviderConnections } from './components/providers'
+import { ProviderConnections } from './components/providers'
 const NoteEditor = lazy(() => import('./components/editor'))
 const MarkdownImportPage = lazy(() => import('./components/import-markdown'))
 import { initializeTheme, ThemeButton } from './components/theme'
@@ -304,8 +304,12 @@ export default function App() {
       <main className={`center main-content ${activeNote ? 'reader-page' : activeCourse ? 'category-page' : 'section-page'}`} id="main-content">
         <WorkspaceHeader label={activeNote ? `${activeNote.title}.md` : isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека'} mode={activeNote ? isEditing ? 'Редактирование' : 'Чтение' : ''} onOpenNavigation={() => setMobileNav(true)} breadcrumbs={activeCourse && activePath && (activeNote || activePath.includes('/')) ? <PathMenu course={activeCourse} path={activePath} reading={!!activeNote}/> : isQueue || isSettings ? <span className="global-location">LectureVault</span> : <><Link to={basePath || '/'}>Библиотека</Link>{activeCourse && <><ChevronRight size={12} />{activeNote || activePath ? <Link to={folderLink(activeCourse.id)}>{activeCourse.title}</Link> : <span aria-current="page" title={activeCourse.title}>{activeCourse.title}</span>}
           {activePath.split('/').filter(Boolean).map((name,i,parts) => <Fragment key={i}><ChevronRight size={12}/>{!activeNote && i === parts.length - 1 ? <span aria-current="page" title={name}>{name}</span> : <Link title={name} to={folderLink(activeCourse.id,parts.slice(0,i+1).join('/'))}>{name}</Link>}</Fragment>)}</>}{!activeCourse && (isNew || isImport || isQueue || isSettings) && <><ChevronRight size={12} /><span>{isNew ? 'Новый конспект' : isImport ? 'Импорт Markdown' : isSettings ? 'Настройки' : 'Очередь заданий'}</span></>}</>} actions={activeNote?.contentLoaded && activeCourse && !isEditing ? <ReaderActions note={activeNote} course={activeCourse} contextAvailable={hasReaderContext} onEdit={activeCourse?.role === 'owner' || activeCourse?.role === 'editor' ? () => navigate(`/notes/${activeNote.id}/edit`) : undefined} contextOpen={contextOpen} onToggleContext={() => setContextOpen(!contextOpen)} /> : undefined} />
-        {syncError && <div className="storage-error" role="alert">{syncError} <button type="button" className="inline-action" onClick={() => void library.tick()}>Обновить список</button></div>}
-        {actionError && <div className="storage-error" role="alert">{actionError} <button type="button" className="inline-action" onClick={library.dismissError}>Закрыть сообщение</button></div>}
+        {syncError && <ErrorNotice className="storage-error" message={syncError}>
+          <Button size="sm" variant="outline" onClick={() => void library.tick()}>Обновить список</Button>
+        </ErrorNotice>}
+        {actionError && <ErrorNotice className="storage-error" message={actionError}>
+          <button type="button" className="icon-action" aria-label="Закрыть сообщение" onClick={library.dismissError}><X size={16}/></button>
+        </ErrorNotice>}
         <div className="content-body">
           <RouteBoundary key={location.pathname}><Routes>
             <Route path="/invite" element={<Invitation key={location.hash} />} />
@@ -325,7 +329,7 @@ export default function App() {
     </div></div>
     {uploadNotice && <UploadPopup notice={uploadNotice} dismiss={() => setUploadNotice(undefined)}/>}
     <Dialog open={mobileNav} onOpenChange={setMobileNav} title="Навигация" description="" className="mobile-sidebar-dialog"><div className="mobile-sidebar-content" onClick={event => { if ((event.target as HTMLElement).closest('a[href]')) setMobileNav(false) }}>{sidebar}</div></Dialog>
-    <Dialog open={newDialog} onOpenChange={setNewDialog} title="Добавить заметку" description=""><div className="new-menu">{courses.some(c => c.role !== 'viewer') && <><label className="field-label" htmlFor="new-course">Категория</label><select id="new-course" value={newCourseId} onChange={e => setNewCourseId(e.target.value)}><CategoryOptions courses={courses.filter(c => c.role !== 'viewer')}/></select></>}<Button variant="outline" disabled={creating} onClick={() => void chooseNew('manual')}><FileText size={17} />Создать заметку</Button><Button variant="outline" disabled={creating} onClick={() => void chooseNew('generate')}><Upload size={17} />Сгенерировать конспект</Button><Button variant="outline" disabled={creating} onClick={openMarkdownImport}><FileInput size={17}/>Импортировать Markdown</Button>{!courses.some(c => c.role !== 'viewer') && <p className="field-hint">Для первой заметки понадобится категория.</p>}{newError && <p className="field-error" role="alert">{newError}</p>}</div></Dialog>
+    <Dialog open={newDialog} onOpenChange={setNewDialog} title="Добавить заметку" description=""><div className="new-menu">{courses.some(c => c.role !== 'viewer') && <><label className="field-label" htmlFor="new-course">Категория</label><select id="new-course" value={newCourseId} onChange={e => setNewCourseId(e.target.value)}><CategoryOptions courses={courses.filter(c => c.role !== 'viewer')}/></select></>}<Button variant="outline" disabled={creating} onClick={() => void chooseNew('manual')}><FileText size={17} />Создать заметку</Button><Button variant="outline" disabled={creating} onClick={() => void chooseNew('generate')}><Upload size={17} />Сгенерировать конспект</Button><Button variant="outline" disabled={creating} onClick={openMarkdownImport}><FileInput size={17}/>Импортировать Markdown</Button>{!courses.some(c => c.role !== 'viewer') && <p className="field-hint">Для первой заметки понадобится категория.</p>}{newError && <ErrorNotice message={newError}/>}</div></Dialog>
     <Dialog open={courseDialog} onOpenChange={open => { if (!categoryBusy) setCourseDialog(open) }} title={folderParent ? 'Новая подкатегория' : 'Новая категория'} description="">
       <form onSubmit={submitCourse} className="course-form">
         <label className="field-label" htmlFor="course-title">Название категории</label>
@@ -340,7 +344,7 @@ export default function App() {
           }}><option value="">Без родителя — в библиотеке</option><CategoryOptions courses={courses.filter(c => c.role !== 'viewer')} parentsOnly/></select>
         </>}
         <p className="field-hint">{folderParent ? 'Доступ наследуется от родительской категории.' : 'Категория доступна только вам. Пригласить участников можно после создания.'}</p>
-        {courseError && <p className="field-error" role="alert">{courseError}</p>}
+        {courseError && <ErrorNotice message={courseError}/>}
         <div className="dialog-actions"><Button type="button" variant="ghost" disabled={categoryBusy} onClick={() => setCourseDialog(false)}>Отмена</Button><Button type="submit" disabled={categoryBusy}>{folderParent ? 'Создать подкатегорию' : 'Создать категорию'}</Button></div>
       </form>
     </Dialog>
@@ -355,7 +359,7 @@ export default function App() {
         </> : <p>{categoryChange.action === 'delete'
           ? <>Категория <strong>«{categoryChange.root.title}»</strong>, её заметки, подкатегории и материалы будут удалены.</>
           : <>Заметки и подкатегории из <strong>«{categoryChange.path.split('/').at(-1)}»</strong> перейдут в <strong>«{categoryChange.path.split('/').at(-2) || categoryChange.root.title}»</strong>. Пустая папка исчезнет.</>}</p>}
-        {courseError && <p className="field-error" role="alert">{courseError}</p>}
+        {courseError && <ErrorNotice message={courseError}/>}
         <div className="dialog-actions"><Button variant="ghost" type="button" disabled={categoryBusy} onClick={() => setCategoryChange(null)}>Отмена</Button><Button disabled={categoryBusy || (categoryChange.action === 'rename' && !courseTitle.trim())} type="submit">{categoryChange.action === 'rename' ? 'Сохранить' : categoryChange.action === 'delete' ? 'Удалить категорию' : 'Объединить'}</Button></div>
       </form>}
     </Dialog>
@@ -505,7 +509,10 @@ function CoursePage({ state, startNew, addFolder, manage }: {
 
 function Status({ job }: { job: Job }) {
   if (job.status === 'ready' && !job.noteId) return <span className="job-status status-note-removed"><FileX size={14} />Конспект удалён</span>
-  return <span className={`job-status status-${job.status}`}>{isActive(job) ? <LoaderCircle size={14} className="spin" /> : job.status === 'ready' ? <CheckCircle2 size={14} /> : job.status === 'failed' ? <XCircle size={14} /> : job.status === 'cancelled' ? <X size={13} /> : <Clock3 size={14} />}{STATUS_LABELS[job.status]}</span>
+  return <span className={`job-status status-${job.status}`}>
+    {isActive(job) ? <LoaderCircle size={14} className="spin" /> : job.status === 'ready' ? <CheckCircle2 size={14} /> : job.status === 'cancelled' ? <X size={13} /> : <Clock3 size={14} />}
+    <span>{STATUS_LABELS[job.status]}{job.error && ' · ' + job.error}</span>
+  </span>
 }
 
 type QueueFilter = 'all' | 'active' | 'ready'
@@ -524,8 +531,6 @@ function queueView(all: Job[], params: URLSearchParams) {
   return { filter, jobs, selectedJob, counts }
 }
 
-type RetryUploads = { uploading: boolean; notifyUpload: (notice: UploadNotice) => void }
-
 function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppState; startNew: () => void }) {
   const [params, setParams] = useSearchParams()
   const [limit,setLimit] = useState(40)
@@ -537,7 +542,7 @@ function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppS
   if (selectedJob && !visible.includes(selectedJob)) visible.push(selectedJob)
   const courseById = useMemo(() => new Map(state.courses.map(course => [course.id, course])), [state.courses])
   const noteIds = useMemo(() => new Set(state.notes.map(n => n.id)), [state.notes])
-  return <><PageHeading title="Очередь заданий" action={<Button asChild variant="ghost" size="sm"><Link to="/settings#storage">Хранилище</Link></Button>} />
+  return <div className="library-sheet"><PageHeading title="Очередь заданий" action={<Button asChild variant="ghost" size="sm"><Link to="/settings#storage">Хранилище</Link></Button>} />
     <div className="queue-toolbar"><TabBar label="Фильтр заданий" panelId="queue-results" className="queue-tabs" value={filter} onValueChange={setFilter}
       items={(['all', 'active', 'ready'] as const).map(value => ({value, label: <>{{all:'Все',active:'В работе',ready:'Готовые'}[value]}<span>{counts[value]}</span></>}))}/></div>
     <div id="queue-results" role="tabpanel" aria-labelledby={`queue-results-${filter}-tab`}>
@@ -547,10 +552,8 @@ function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppS
         const toggle = () => setOverrides(current => ({...current, [job.id]: !expanded}))
         const ownsJob = job.createdBy === session.user?.id
         const root = courseById.get(job.courseId)
-        const canWrite = root && root.role !== 'viewer'
-        const pending = job.errorCode === 'NOTE_QUOTA_RESULT'
-        const canRetry = !pending && job.status === 'failed' && (job.canRetry || job.retryNeedsVideo) && ownsJob && canWrite
-          && !['API_CHANGED','INVALID_MODEL'].includes(job.errorCode ?? '')
+        const canWrite = !!root && root.role !== 'viewer'
+        const failed = job.status === 'failed'
         const canReuse = canWrite && job.transcriptAssetId && !isActive(job) && !isQueued(job)
         const blockingCliJob = job.status === 'waiting_generation' && state.jobs.find(other =>
           other.id !== job.id && other.createdBy === job.createdBy && other.mode === 'real'
@@ -559,80 +562,27 @@ function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppS
         return <Fragment key={job.id}><div className={`job-item ${expanded ? 'selected' : ''}`}>
           <div className="job-content">
             <button className="job-title" aria-expanded={expanded} aria-controls={'stages-' + job.id} onClick={toggle}><ChevronRight size={15}/>{job.title}</button>
-            <p>{[root?.title, job.category?.split('/').join(' › '), job.mode === 'real' ? [PROVIDER_NAMES[job.provider ?? 'codex'],job.model].filter(Boolean).join(' · ') : 'Демо'].filter(Boolean).join(' · ')}</p>
-            <Status job={job}/>{job.error && <p className="job-error">{job.error}</p>}
+            <p className="job-meta"><span>{[root?.title, job.category?.split('/').join(' › '), job.mode === 'real' ? [PROVIDER_NAMES[job.provider ?? 'codex'],job.model].filter(Boolean).join(' · ') : 'Демо'].filter(Boolean).join(' · ')}</span>
+              {failed && job.transcriptAssetId && <a href={'/api/assets/' + job.transcriptAssetId} download><Download size={13}/>Расшифровка</a>}
+              {failed && job.errorCode === 'NOTE_QUOTA_RESULT' && canReuse && <Link to={reuseMaterialsUrl(job)}><Plus size={13}/>Новый конспект</Link>}
+            </p>
+            {failed
+              ? <JobFailure key={job.errorCode} job={job} state={state} ownsJob={ownsJob} canWrite={canWrite} {...uploads}/>
+              : <Status job={job}/>}
             {blockingCliJob && <p>{PROVIDER_NAMES[blockingCliJob.provider ?? 'codex']} занят другим заданием этого аккаунта.</p>}
           </div>
-          <div className="job-actions">
+          {!failed && <div className="job-actions">
             {job.status === 'ready' && job.noteId && noteIds.has(job.noteId) && <Button asChild size="sm" variant="outline"><Link to={`/notes/${job.noteId}`}>Открыть<ArrowRight size={14}/></Link></Button>}
             {isQueued(job) && ownsJob && <Button size="sm" variant="ghost" onClick={() => void library.cancel(job.id).catch(library.reportError)}>Отменить</Button>}
-            {pending && ownsJob && canWrite && <>
-              <Button asChild size="sm" variant="outline"><a href={'/api/jobs/' + job.id + '/result.md'} download>Скачать Markdown</a></Button>
-              <Button size="sm" onClick={() => void library.saveResult(job.id).catch(library.reportError)}>Сохранить без генерации</Button>
-            </>}
-            {ownsJob && job.status === 'failed' && job.provider === 'shared' && !pending && <ConnectionLink />}
-            {canRetry && <RetryJob job={job} state={state} {...uploads}/>}
             {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}><Plus size={14} />Новый конспект</Link></Button>}
-            {job.status === 'failed' && !pending && !canRetry && !canReuse && job.mode === 'real' && ownsJob && canWrite && <Button asChild size="sm" variant="outline"><Link to={'/new?course=' + job.courseId + (job.category ? '&folder=' + encodeURIComponent(job.category) : '')}>Новое задание</Link></Button>}
             {job.transcriptAssetId && <Button asChild size="sm" variant="outline"><a href={'/api/assets/' + job.transcriptAssetId} download><Download size={14}/>Расшифровка</a></Button>}
-          </div></div>
+          </div>}
+          </div>
           <div className="inline-job-steps" id={'stages-' + job.id} hidden={!expanded}>{expanded && <JobSteps job={job}/>}</div>
         </Fragment>
       })}</div>
       {visible.length < jobs.length && <Button variant="ghost" onClick={() => setLimit(size => size+40)}>Показать ещё задания</Button>}
     </div>
-  </>
-}
-
-function RetryJob({ job, state, uploading, notifyUpload }: RetryUploads & { job: Job; state: AppState }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [expired, setExpired] = useState(false)
-  const input = useRef<HTMLInputElement>(null)
-  const until = job.videoExpiresAt
-  useEffect(() => {
-    setExpired(false)
-    if (!until) return
-    const timer = window.setTimeout(() => setExpired(true), Math.max(0, until - Date.now()))
-    return () => window.clearTimeout(timer)
-  }, [until])
-  const needsVideo = job.retryNeedsVideo || expired
-  const transcribes = needsVideo || (job.mode === 'real' && !job.transcriptAssetId)
-  const blocked = transcribes && state.transcriptionAllowed === false
-  async function retry(file?: File) {
-    if (busy || blocked || (needsVideo && !file) || (file && uploading)) return
-    const invalid = file && videoFileError(file)
-    if (invalid) { setError(invalid); return }
-    setBusy(true); setError('')
-    try {
-      await library.retry(job.id, state.transcriptionTarget ?? 'local', file, file && trackUpload(job.title, notifyUpload))
-      if (file) notifyUpload({ name: job.title, status: 'queued', jobId: job.id })
-    } catch (error) {
-      const message = (error as Error).message
-      if (file) notifyUpload({ name: job.title, status: 'failed', message, formUrl: '/queue?job=' + job.id })
-      else setError(message)
-      if (error instanceof ApiError && error.status === 409) void library.tick()
-    } finally { setBusy(false) }
-  }
-  if (blocked) return <div className="job-retry"><TranscriptionNotice /></div>
-  return <div className="job-retry">
-    <div className="retry-buttons">
-      {!needsVideo && <Button size="sm" variant="outline" disabled={busy || (uploading && !!until)} onClick={() => void retry()}>
-        <RotateCcw size={14} />Повторить
-      </Button>}
-      {(needsVideo || !!until) && <>
-        <input hidden ref={input} type="file" accept=".mp4,.mkv,.mov,.webm" aria-label="Исходное видео для повтора" onChange={event => {
-          const file = event.target.files?.[0]
-          event.target.value = ''
-          if (file) void retry(file)
-        }}/>
-        <Button size="sm" variant={needsVideo ? 'outline' : 'ghost'} disabled={busy || uploading} onClick={() => input.current?.click()}>
-          <Upload size={14}/>{needsVideo ? 'Загрузить заново' : 'Заменить видео'}
-        </Button>
-      </>}
-    </div>
-    {!!until && !needsVideo && <small>Видео доступно до {new Date(until).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>}
-    {error && <p className="field-error" role="alert">{error}</p>}
   </div>
 }
 
@@ -700,22 +650,23 @@ function JobSteps({ job }: { job: Job }) {
     return () => window.clearInterval(timer)
   }, [job?.status, job?.stageStartedAt])
   const elapsed = Math.max(0, Math.floor((clock - (job.stageStartedAt ?? clock)) / 1000))
-  const steps = STAGES.filter(step => step.status !== 'preparing' || job.pdfName)
+  const steps = STAGES.filter(step => step.status !== 'preparing' || job.pdfName || job.failedStage === 'preparing')
   const current = steps.findIndex(step => step.status === (job.status === 'failed' ? job.failedStage : job.status))
   return <section className="job-steps context-block" aria-label="Ход задания">
     <h2 className="sr-only">Этапы задания «{job.title}»</h2>
 
     <ol>{steps.map((step, index) => {
-      const done = job.status === 'ready' || (job.status === 'waiting_generation' && index < 2) || (current >= 0 && index < current)
+      const done = job.status === 'ready' || job.errorCode === 'NOTE_QUOTA_RESULT' || (job.status === 'waiting_generation' && index < 2) || (current >= 0 && index < current)
       const active = step.status === job.status
-      return <li key={step.status} aria-current={active ? 'step' : undefined} className={done ? 'step-done' : active ? 'step-active' : job.status === 'failed' && index === current ? 'step-failed' : ''}>
-        <span className="step-icon">{done ? <Check size={13} /> : active ? <LoaderCircle className="spin" size={15}/> : job.status === 'failed' && index === current ? <X size={13}/> : <Circle size={7}/>}</span>
-        <div>{step.status === 'preparing' ? 'Чтение презентации' : step.label}
+      const failed = !done && job.status === 'failed' && index === current
+      return <li key={step.status} aria-current={active ? 'step' : undefined} className={done ? 'step-done' : active ? 'step-active' : failed ? 'step-failed' : ''}>
+        <span className="step-icon">{done ? <Check size={13} /> : active ? <LoaderCircle className="spin" size={15}/> : failed ? <X size={13}/> : <Circle size={7}/>}</span>
+        <div>{failed && <span className="sr-only">Сбой на этапе </span>}{step.status === 'preparing' && job.pdfName ? 'Чтение презентации' : step.label}
           {step.status === 'transcribing' && job.transcriptReused && <small>Из сохранённой расшифровки</small>}
           {step.status === 'preparing' && job.slidesReused && <small>Из кэша</small>}
           {step.status === 'preparing' && job.slidesPartial && <small>Часть слайдов не удалось прочитать</small>}
           {active && step.status === 'transcribing' && <ProgressMeter className="job-step-progress" label="Распознано аудио" value={job.recognitionPercent} showPercent/>}
-          {step.status === 'generating' && job.model && <small>{job.model}{active && job.stageStartedAt && <time aria-label="Время ожидания ответа модели"> · {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</time>}</small>}
+          {active && step.status === 'generating' && job.stageStartedAt && <small><time aria-label="Время ожидания ответа модели">{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</time></small>}
           {active && step.status === 'generating' && <ProgressMeter className="job-step-progress" label="Создание конспекта"/>}
         </div>
       </li>

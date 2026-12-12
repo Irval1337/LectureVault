@@ -5,6 +5,7 @@ import { QuartzArticle } from './reader'
 import { noteDiff, type NoteText } from '../lib/note-diff'
 import { TabBar } from './ui/tab-bar'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { Dialog } from './ui/dialog'
 
 type Revision = { revision: number; title: string; updatedAt: number; editor?: string | null }
@@ -116,12 +117,12 @@ export function NoteHistory({ noteId, saved, onClose, onRestore }: {
           {view === 'preview' ? <>
             <h3>{preview.title}</h3>
             {preview.markdown ? <QuartzArticle preview title={preview.title} markdown={preview.markdown} /> : <p className="field-hint">Текст заметки пуст.</p>}
-          </> : comparisonError ? <p className="field-error" role="alert">{comparisonError}</p>
+          </> : comparisonError ? <ErrorNotice message={comparisonError}/>
             : current.revision === history.revision ? <Changes previous={preview} current={current} /> : <Loading />}
         </section> : !error && <Loading />}
       </div>
     </>}
-    {error && <p className="field-error" role="alert">{error}</p>}
+    {error && <ErrorNotice message={error}/>}
     <div className="dialog-actions">
       <Button variant="outline" disabled={restoring} onClick={onClose}>Отмена</Button>
       {selected && <Button disabled={!preview || restoring} onClick={() => void restore()}>{restoring ? 'Восстанавливаем…' : 'Восстановить версию'}</Button>}

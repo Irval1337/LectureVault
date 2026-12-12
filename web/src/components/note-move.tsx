@@ -5,6 +5,7 @@ import { ApiError } from '../data/api'
 import { canDeleteNote, type Course, type Note } from '../data/model'
 import { library, useSession } from '../data/store'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { Dialog } from './ui/dialog'
 
 export const noteDragType = 'application/x-lecturevault-note'
@@ -158,7 +159,7 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
       title="Изменится доступ к заметке" description={pendingNote.note.title + ' → ' + locationLabel(pendingNote)}>
       <p>{pendingNote.message}</p>
       <p className="field-hint">Копия оставит оригинал на месте. В неё войдут только сохранённый текст и файлы по ссылкам в нём. Ссылка на слайд включает весь PDF.</p>
-      {error && <p role="alert" className="field-error">{error}</p>}
+      {error && <ErrorNotice message={error}/>}
       <div className="dialog-actions share-note-actions">
         <Button variant="ghost" disabled={saving} onClick={() => setPendingNote(undefined)}>Отмена</Button>
         <Button variant="outline" disabled={saving} onClick={() => void finishNote(false)}>Перенести с историей</Button>
@@ -185,7 +186,7 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
             </select>
             <p className="field-hint">Вместе с категорией переместятся её подкатегории, заметки и материалы.</p>
           </>}
-        {error && <p className="field-error" role="alert">{error}</p>}
+        {error && <ErrorNotice message={error}/>}
         <div className="dialog-actions">
           <Button type="button" variant="ghost" disabled={saving} onClick={() => setDialog(undefined)}>Отмена</Button>
           <Button type="submit" disabled={!dialog.destination || saving}>{saving ? 'Переносим…' : 'Переместить'}</Button>

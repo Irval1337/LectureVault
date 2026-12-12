@@ -7,6 +7,7 @@ import { noteRoute } from '../lib/routes'
 import { plural } from '../lib/utils'
 import { library, useSession } from '../data/store'
 import { Button } from './ui/button'
+import { ErrorNotice } from './ui/error-notice'
 import { Dialog } from './ui/dialog'
 import { ActionMenu, openRowActions } from './ui/action-menu'
 import { CategoryDropArea, noteDragType, useNoteMove } from './note-move'
@@ -44,7 +45,7 @@ export function IconPicker({ course, path = '' }: { course: Course; path?: strin
         <Button variant="outline" key={id} aria-pressed={id === symbolFor(course,path)} disabled={pending} onClick={() => void choose(id)}>
           <Icon size={18}/>{label}
         </Button>)}</div>
-      {error && <p className="field-error" role="alert">{error}</p>}
+      {error && <ErrorNotice message={error}/>}
     </Dialog>
   </>
 }
@@ -110,7 +111,7 @@ export function NoteActions({ note, course, children, tableRow, toolbar }: NoteA
         <select id={inputId} value={destination} onChange={e => setDestination(e.target.value)}>
           <CategoryOptions courses={destinations}/>
         </select>
-        {error && <p className="field-error" role="alert">{error}</p>}
+        {error && <ErrorNotice message={error}/>}
         <div className="dialog-actions"><Button type="button" variant="ghost" disabled={saving} onClick={() => setMoveOpen(false)}>Отмена</Button><Button type="submit" disabled={saving || destination === current}>Переместить</Button></div>
       </form>
     </Dialog>}

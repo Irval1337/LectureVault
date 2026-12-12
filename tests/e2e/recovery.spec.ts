@@ -144,6 +144,77 @@ test('a confirmed note stays editable when refreshing the library fails', async 
   expect(writes).toBe(1)
 })
 
+test('a transcription timeout offers the retained video until expiry and keeps retry errors local', async ({ page, accounts }) => {
+  await signIn(page, accounts.author)
+  const courseId = await createCourse(page.request, 'Обработка видео')
+  const state = await (await page.request.get('/api/state')).json()
+  const now = Date.now()
+  await page.clock.install({ time: now })
+  await page.clock.pauseAt(now + 2000)
+  const job = {
+    id: 'timeout', courseId, title: 'Параллельное исполнение запросов', createdBy: accounts.author.id,
+    status: 'failed', failedStage: 'transcribing', errorCode: 'STT_TIMEOUT', error: 'Истекло время ожидания сервиса распознавания.',
+    mode: 'real', provider: 'shared', model: 'study-v2', canRetry: true, videoExpiresAt: now + 60000, pdfName: 'Слайды.pdf',
+  }
+  await page.route('**/api/state', route => route.fulfill({ json: { ...state, jobs: [job] } }))
+  await page.goto('/queue?job=timeout')
+  const row = page.locator('.job-item')
+  await expect(row.getByText('Сервис распознавания не ответил вовремя.')).toBeVisible()
+  await expect(row.getByText('Ошибка', { exact: true })).toHaveCount(0)
+  await expect(row.getByRole('link', { name: 'Настроить подключения' })).toHaveCount(0)
+  await expect(row.getByText(/Видео доступно до/)).toBeVisible()
+  await expect(page.locator('#stages-timeout .step-failed')).toContainText('Распознавание речи')
+  await expect(page.locator('#stages-timeout')).not.toContainText(job.model)
+  const retry = row.getByRole('button', { name: 'Повторить', exact: true })
+  await expect(row.getByRole('button', { name: 'Заменить видео' })).toBeVisible()
+  await page.route('**/api/jobs/timeout/retry', route => route.fulfill({ status: 503, json: { detail: 'Сервис временно недоступен.' } }))
+  await retry.click()
+  await expect(row.getByRole('alert')).toContainText('Сервис временно недоступен.')
+  await expect(row.getByText(/не ответил вовремя/)).toHaveCount(0)
+  await page.clock.fastForward(61000)
+  await expect(row.getByRole('button', { name: 'Загрузить заново' })).toBeVisible()
+  await expect(row.getByText(/Видео доступно до/)).toHaveCount(0)
+  await expect(retry).toHaveCount(0)
+})
+
+test('failed jobs offer controls for the affected stage, material and user at narrow widths', async ({ page, accounts }) => {
+  await signIn(page, accounts.author)
+  const courseId = await createCourse(page.request, 'Работа с конспектами')
+  const state = await (await page.request.get('/api/state')).json()
+  const base = { courseId, createdBy: accounts.author.id, status: 'failed', mode: 'real', provider: 'shared',
+    failedStage: 'generating', transcriptAssetId: 'text', canRetry: true }
+  const jobs = [
+    { ...base, id: 'pending', title: 'Готовый результат', errorCode: 'NOTE_QUOTA_RESULT', canRetry: false },
+    { ...base, id: 'limited', title: 'Лимит модели', errorCode: 'SHARED_LIMIT' },
+    { ...base, id: 'other', title: 'Чужое задание', createdBy: accounts.reader.id, errorCode: 'SHARED_LIMIT' },
+    { ...base, id: 'unknown', title: 'Д'.repeat(120), error: 'Неизвестная ошибка ' + 'x'.repeat(150) },
+  ]
+  await page.route('**/api/state', route => route.fulfill({ json: { ...state, jobs } }))
+  await page.goto('/queue?job=pending')
+  const pending = page.locator('.job-item').filter({ hasText: 'Готовый результат' })
+  await expect(pending).toContainText('Конспект готов')
+  await expect(pending.getByRole('link', { name: 'Скачать Markdown' })).toHaveAttribute('href', '/api/jobs/pending/result.md')
+  await expect(pending.getByRole('button', { name: 'Повторить' })).toHaveCount(0)
+  await expect(page.locator('#stages-pending .step-done')).toHaveCount(3)
+  await expect(page.locator('#stages-pending .step-failed')).toHaveCount(0)
+  const limited = page.locator('.job-item').filter({ hasText: 'Лимит модели' })
+  await expect(limited.getByRole('link', { name: 'Настроить подключения' })).toHaveAttribute('href', '/settings#connections')
+  await expect(limited.getByRole('link', { name: 'Выбрать модель' })).toHaveAttribute('href', '/new?fromJob=limited&course=' + courseId)
+  const other = page.locator('.job-item').filter({ hasText: 'Чужое задание' })
+  await expect(other.getByRole('button', { name: 'Повторить' })).toHaveCount(0)
+  await expect(other.getByRole('link', { name: 'Настроить подключения' })).toHaveCount(0)
+  await expect(page.getByText(/Неизвестная ошибка/)).toBeVisible()
+  for (const width of [1920, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await expect(limited.getByRole('link', { name: 'Выбрать модель' })).toBeVisible()
+  }
+  await page.route('**/api/jobs/pending/save-result', route => route.fulfill({ status: 507, json: { detail: 'Освободите место.' } }))
+  await pending.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(pending.getByRole('alert')).toContainText('Освободите место.')
+  await expect(pending.getByRole('link', { name: 'Скачать Markdown' })).toBeVisible()
+})
+
 test('remote speech access is visible before upload and retry sends the video to the existing job', async ({ page, accounts }) => {
   await signIn(page, accounts.author)
   const courseId = await createCourse(page.request, 'Повтор распознавания ' + Date.now())
