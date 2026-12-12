@@ -31,6 +31,8 @@
 | `media_results` | `course_id`, `digest`, `operation`, `variant`, `version`, `result`, `touched` | Кэш промежуточной обработки видео/PDF, изолированный по корневой категории. |
 | `job_submissions` | `user_id`, `request_key`, `signature`, `job_id` | Связывает повторную отправку той же формы с её заданием при потере HTTP-ответа. |
 | `provider_links` | `user_id` | Состояние подключений провайдера; секреты и CLI-профили сохраняются отдельно от этой таблицы. |
+| `pending_results` | `job_id`, `sender_id`, `markdown`, `expires` | Готовый ответ при нехватке квоты доступен отправителю с правом записи до 24 часов. |
+| `course_sync` | Версии библиотеки и заданий | Триггеры SQLite меняют маркеры при записи в соответствующие таблицы. |
 | `imports` | `user_id`, `digest` | Идемпотентный перенос данных из старого клиентского прототипа. |
 | `mail_outbox` | `id`, `recipient`, `payload`, `created_at`, `sent_at`, `attempts`, `next_attempt`, `claimed_at` | Очередь служебных писем. |
 | `rate_limits` | `key`, `window`, `count`, `expires` | Ограничение частоты запросов и попыток входа. |
@@ -50,8 +52,12 @@
 
 - `Course`: `id`, `title`, `workspace`, `createdAt`, `ownerId`, `role`, список подкатегорий/значков.
 - `Note`: `id`, `courseId`, `title`, `markdown`, `origin`, `revision`, `jobId`, `createdAt`, `updatedAt`, `category`.
-- `Job`: `id`, `courseId`, `createdBy`, `status`, `attempt`, `noteId`, параметры источников/генерации и метаданные стадий. Статусы: `queued` → `acquiring` → `transcribing` → `preparing` → `generating` → `ready`; возможны `failed` и `cancelled`.
+- `Job`: `id`, `courseId`, `createdBy`, `status`, `attempt`, `noteId`, параметры источников/генерации и метаданные стадий. Статусы: `queued` → `acquiring` → `transcribing` → `waiting_generation` → `preparing` → `generating` → `ready`; возможны `failed` и `cancelled`.
 - `AppState`: `version`, `courses[]`, `notes[]`, `jobs[]`, `expandedCourses[]`, `readerTheme`. Приложение получает актуальные `courses/notes/jobs` через `/api/state`, содержимое заметки загружается отдельно по `/api/notes/{id}`.
+
+При первом запросе `/api/state` клиент передаёт `X-LectureVault-Sync: start`. Далее он отправляет полученный маркер. Если изменилась только очередь, сервер возвращает задания. Для текущего распознавания достаточно процентов выполнения. При изменении прав или библиотеки возвращается полное состояние. Клиенты без этого заголовка получают прежний полный ответ. `X-LectureVault-Active` передаётся при взаимодействии с интерфейсом.
+
+Модуль `backend/note_quota.py` считает занятый объём один раз на пакет импорта. Обработчик генерации проверяет квоту перед началом и в транзакции сохранения. `backend/markdown_assets.py` разбирает ссылки для переноса и экспорта. Перенос между корневыми категориями меняет ревизию заметки, поэтому открытая до него вкладка получает конфликт при записи старой версии.
 
 Браузерный `localStorage` служит для **черновиков и настроек**, а не для серверных данных: `lecturevault.ui.<userId>`, `lecturevault.note-draft.<userId>.<noteId>.<writerId>`, `lecturevault.generation-draft.<userId>` и др. Тема также хранится в ключе `lecturevault.theme`. Устаревший `lecturevault.library.v1` используется только как источник **явного** импорта. Cookie сессии недоступна из JavaScript.
 

@@ -11,9 +11,11 @@ from pathlib import Path
 import httpx
 
 from .slides import embed_slides
+from .note_quota import NoteUsage
 from .config import Settings
 from .media import collect_storage_garbage, discard_job_video, discard_prepared_audio, media_result, prepare_transcript
-from .db import connect, job_json, note_asset_reference, now, uid
+from .db import connect, job_json, note_asset_reference, now
+from .generated_notes import discard_expired_results, save_generated_note
 from .providers import DETAILED_GENERATION_SECONDS, MAX_NOTE_CHARS, MAX_SLIDE_IMAGES, MAX_SLIDE_IMAGE_BYTES, SLIDE_ANALYSIS_TIMEOUT
 
 log = logging.getLogger('lecturevault.worker')
@@ -173,6 +175,10 @@ def run_job(settings, row):
     job_id = job['id']
     resolved_model = None
     try:
+        with connect(settings) as db:
+            check_active(db, job_id)
+            if not NoteUsage.read(db, job['courseId']).reserve(None):
+                raise JobError('NOTE_QUOTA', 'Нет места для новой заметки. Освободите место перед повтором.')
         if job['mode'] == 'mock':
             if settings.environment != 'test':
                 raise JobError('MOCK_DISABLED', 'Демонстрационная обработка отключена.')
@@ -213,27 +219,9 @@ def run_job(settings, row):
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             check_active(db, job_id)
-            note_id = uid()
-            existing = db.execute('SELECT id FROM notes WHERE job_id=?', (job_id,)).fetchone()
-            if existing:
-                note_id = existing['id']
-            else:
-                owner = db.execute('SELECT owner_id FROM courses WHERE id=?', (job['courseId'],)).fetchone()
-                if not owner:
-                    raise JobError('COURSE_MISSING', 'Категория удалена.')
-                usage = db.execute('SELECT count(*),coalesce(sum(length(CAST(n.markdown AS BLOB))),0) FROM notes n JOIN courses c ON c.id=n.course_id WHERE c.owner_id=?', (owner['owner_id'],)).fetchone()
-                if usage[0] >= 5000 or usage[1] + len(markdown.encode()) > 25 * 1024 * 1024:
-                    raise JobError('NOTE_QUOTA', 'Лимит заметок владельца категории исчерпан. Удалите ненужные заметки и повторите.')
-                db.execute('''INSERT INTO notes(id,course_id,title,markdown,origin,revision,created_at,updated_at,job_id,is_mock,created_by)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)''', (note_id, job['courseId'], job['title'], markdown, 'generated', 1,
-                    now(), now(), job_id, int(job['mode'] == 'mock'), row['created_by']))
-                # A user can rename the destination while transcription is running.
-                category = db.execute("SELECT json_extract(payload,'$.category') FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
-                if category:
-                    db.execute('INSERT INTO note_categories VALUES (?,?)', (note_id, category))
-            if resolved_model and resolved_model != job.get('model'):
-                db.execute("UPDATE jobs SET payload=json_set(payload,'$.model',?) WHERE id=?", (resolved_model, job_id))
-            db.execute("UPDATE jobs SET status='ready',completed_at=?,note_id=?,error=NULL,error_code=NULL WHERE id=?", (now(), note_id, job_id))
+            if not save_generated_note(db, job_id, markdown, resolved_model):
+                log.warning('job=%s error=NOTE_QUOTA_RESULT', job_id)
+                return
         log.info('job=%s stage=ready', job_id)
     except JobStopped:
         return
@@ -265,6 +253,10 @@ def transcribe_job(settings, job):
 def run_recognition(settings, row):
     job = job_json(row)
     try:
+        with connect(settings) as db:
+            check_active(db, job['id'])
+            if not NoteUsage.read(db, job['courseId']).reserve(None):
+                raise JobError('NOTE_QUOTA', 'Нет места для новой заметки. Освободите место перед повтором.')
         transcribe_job(settings, job)
         set_stage(settings, job['id'], WAITING_GENERATION)
     except JobStopped:
@@ -388,6 +380,8 @@ def main():
             while True:
                 if time.monotonic() >= next_cleanup:
                     collect_storage_garbage(settings)
+                    with connect(settings) as db:
+                        discard_expired_results(db)
                     next_cleanup = time.monotonic() + 30
                 if time.monotonic() >= next_media_cleanup:
                     collect_finished_media(settings)

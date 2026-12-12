@@ -120,7 +120,8 @@ def install_auth(app, settings):
                 raise HTTPException(401, 'Сессия истекла. Войдите снова.')
             if row['disabled'] == 2:
                 raise HTTPException(409, 'Выполняется удаление аккаунта. Дождитесь завершения.')
-            if row['last_seen'] < now() - 60_000:
+            interactive = request.method != 'GET' or request.headers.get('X-LectureVault-Active') == '1'
+            if interactive and row['last_seen'] < now() - 60_000:
                 db.execute('UPDATE sessions SET last_seen=? WHERE digest=?', (now(), digest))
         request.state.session = dict(row)
         return row['user_id']

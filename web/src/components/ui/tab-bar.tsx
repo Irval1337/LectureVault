@@ -1,10 +1,15 @@
-import { useRef, type ReactNode, type KeyboardEvent } from 'react'
+import { useEffect, useRef, type ReactNode, type KeyboardEvent } from 'react'
 
 export type TabItem<T extends string> = { value: T; label: ReactNode }
 export function TabBar<T extends string>({ label, value, items, onValueChange, panelId, className = '' }: {
   label: string; value: T; items: TabItem<T>[]; onValueChange: (value: T) => void; panelId?: string; className?: string
 }) {
   const buttons = useRef<Array<HTMLButtonElement | null>>([])
+  useEffect(() => {
+    const button = buttons.current.find(b => b?.getAttribute('aria-selected') === 'true')
+    if (button && button.parentElement && button.parentElement.scrollWidth > button.parentElement.clientWidth)
+      button.scrollIntoView({block:'nearest', inline:'nearest'})
+  }, [value])
   function navigate(event: KeyboardEvent, index: number) {
     const next = event.key === 'ArrowRight' ? (index + 1) % items.length
       : event.key === 'ArrowLeft' ? (index + items.length - 1) % items.length

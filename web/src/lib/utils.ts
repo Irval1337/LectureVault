@@ -7,7 +7,8 @@ export function downloadText(text: string, filename: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }))
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = filename.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 120)
+  const clean = filename.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+  anchor.download = clean.replace(/\.md$/i, '').slice(0, 117).replace(/[\uD800-\uDBFF]$/, '') + '.md'
   anchor.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
@@ -18,5 +19,5 @@ export function plural(count: number, forms: [string, string, string]) {
 }
 
 export function formatDate(date: number) {
-  return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(date)
+  return new Intl.DateTimeFormat('ru-RU', { day:'numeric', month:'long', year: new Date(date).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }).format(date)
 }

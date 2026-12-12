@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { ChevronDown, FileText, Folder, Paperclip, Upload, X } from 'lucide-react'
+import { erasedUser } from '../data/note-drafts'
 import { library, useSession } from '../data/store'
 import { ApiError } from '../data/api'
 import { slidePolicy, LENGTH_LABELS, type AppState, type JobInput } from '../data/model'
@@ -12,7 +13,7 @@ import type { UploadNotice } from './upload-popup'
 import { TranscriptionNotice } from './transcription-notice'
 import { videoFileError } from '../lib/video-file'
 
-type Draft = { category?: string; wordGoal?: string; slideLimit?: number | null; courseId: string; title: string; file?: { name: string; size: number }; pdfName?: string; preset: 'lecture' | 'seminar'; length: JobInput['length']; instructions: string; language: 'ru' | 'en' | 'auto' } & GenerationOptions
+type Draft = { automaticTitle?: string; category?: string; wordGoal?: string; slideLimit?: number | null; courseId: string; title: string; file?: { name: string; size: number }; pdfName?: string; preset: 'lecture' | 'seminar'; length: JobInput['length']; instructions: string; language: 'ru' | 'en' | 'auto' } & GenerationOptions
 
 type UploadResult = { reused: boolean } | { errors: Record<string, string> }
 export type GenerationDraft = { video?: File; pdf?: File; settings?: Draft; reuse?: { jobId: string; settings: Draft }; upload?: Promise<UploadResult>; errors?: Record<string, string> }
@@ -41,7 +42,8 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
       slideLimit: sourceJob.slideLimit, wordGoal: sourceJob.targetWords?.toString(), provider: sourceJob.provider ?? defaultGeneration.provider,
       model: sourceJob.model ?? '', effort: sourceJob.effort ?? defaultGeneration.effort }
     if (sourceJob && draftRef.current.reuse?.jobId === sourceJob.id) saved = draftRef.current.reuse.settings
-    return { title: '', preset: 'lecture', length: 'medium', instructions: '', language: 'ru', ...defaultGeneration, ...saved, courseId: [params.get('course'), saved.courseId, writableCourses[0]?.id].find(id => writableCourses.some(course => course.id === id)) ?? '' }
+    return { title: '', preset: 'lecture', length: 'medium', instructions: '', language: 'ru', ...defaultGeneration, ...saved, courseId: params.get('course') ?? saved.courseId ?? writableCourses[0]?.id ?? '',
+      category: params.has('course') ? params.get('folder') || '' : saved.category }
   })
   const [errors, setErrors] = useState<Record<string, string>>(fromJob ? {} : draftRef.current.errors ?? {})
   const [dragging, setDragging] = useState(false)
@@ -78,24 +80,28 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
       return
     }
     draftRef.current.settings = draft
-    try { localStorage.setItem(draftKey, JSON.stringify(draft)); setSettingsUnavailable(false) }
+    try { if (!session.user || erasedUser(session.user.id)) return; localStorage.setItem(draftKey, JSON.stringify(draft)); setSettingsUnavailable(false) }
     catch { setSettingsUnavailable(true) }
   }, [draft, draftKey, draftRef, fromJob])
   useEffect(() => {
     const courseId = params.get('course')
     const category = params.get('folder') || ''
-    if (courseId && writableCourses.some(course => course.id === courseId)) {
+    if (courseId) {
       setDraft(previous => previous.courseId === courseId && (previous.category || '') === category ? previous : { ...previous, courseId, category })
       setErrors(previous => previous.courseId ? { ...previous, courseId: '' } : previous)
     }
-  }, [params, writableCourses])
-  const change = <K extends keyof Draft>(key: K, value: Draft[K]) => { setDraft(previous => ({ ...previous, [key]: value })); setErrors(previous => ({ ...previous, [key]: '' })) }
+  }, [params])
+  const destination = writableCourses.find(course => course.id === draft.courseId)
+  const validDestination = !!destination && (!draft.category || destination.folders?.includes(draft.category))
+  const change = <K extends keyof Draft>(key: K, value: Draft[K]) => { setDraft(previous => ({ ...previous, [key]: value, ...(key === 'title' ? {automaticTitle: undefined} : {}) })); setErrors(previous => ({ ...previous, [key]: '' })) }
   function chooseFile(file?: File) {
     if (!file || draftRef.current.upload) return
     const error = videoFileError(file)
     if (error) { setErrors(previous => ({ ...previous, source: error })); return }
     draftRef.current.video = file
-    setDraft(previous => ({ ...previous, file: { name: file.name, size: file.size }, title: previous.title || file.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ') }))
+    const automaticTitle = file.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ').slice(0,120).replace(/[\uD800-\uDBFF]$/, '')
+    setDraft(previous => ({ ...previous, file: { name: file.name, size: file.size },
+      ...(!previous.title || previous.title === previous.automaticTitle ? { title: automaticTitle, automaticTitle } : {}) }))
     setErrors(previous => ({ ...previous, source: '', storage: '' }))
   }
   function removeVideo() {
@@ -121,11 +127,12 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
     event.preventDefault()
     if (draftRef.current.upload || blocked) return
     const next: Record<string, string> = {}
-    if (!writableCourses.some(course => course.id === draft.courseId)) next.courseId = 'Выберите категорию для конспекта.'
+    if (!validDestination) next.courseId = 'Выберите категорию для конспекта.'
     if (draft.wordGoal && (!/^\d+$/.test(draft.wordGoal) || +draft.wordGoal < 100 || +draft.wordGoal > 5000)) next.wordGoal = 'Введите от 100 до 5000 слов.'
     if (errors.pdf) next.pdf = errors.pdf
     if (!canGenerate) next.provider = 'Выберите подключённого провайдера и модель.'
     if (!draft.title.trim()) next.title = 'Введите название конспекта.'
+    else if (draft.title.trim().length > 120) next.title = 'Сократите название до 120 символов.'
     const { video, pdf } = sourceJob ? {} : draftRef.current
     if (!sourceJob && !video) next.source = draft.file ? 'Видеофайл недоступен после перезагрузки.' : errors.source || 'Выберите видеофайл для загрузки.'
     if (!sourceJob && draft.pdfName && !pdf) next.pdf = 'Файл презентации недоступен после перезагрузки.'
@@ -176,11 +183,13 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
       <fieldset className="generation-fields" disabled={!!upload}>
       <div className="generation-basics">
         <div className="field-group"><label className="field-label" htmlFor="note-title">Название</label><input id="note-title" maxLength={120} placeholder="Лекция 1. Введение" value={draft.title} onChange={event => change('title', event.target.value)} aria-invalid={!!errors.title} aria-describedby={errors.title ? 'note-title-error' : undefined} />{errors.title && <p id="note-title-error" className="field-error" role="alert">{errors.title}</p>}</div>
-        <div className="field-group"><div className="field-label-row"><label className="field-label" htmlFor="note-course">Сохранить в категорию</label>{!sourceJob && <button type="button" className="inline-action" onClick={createCourse}>Создать категорию</button>}</div><div className="course-select"><Folder size={16} /><select id="note-course" value={draft.courseId + (draft.category ? '/' + draft.category : '')} aria-invalid={!!errors.courseId} aria-describedby={errors.courseId ? 'note-course-error' : undefined} onChange={event => {
+        <div className="field-group"><div className="field-label-row"><label className="field-label" htmlFor="note-course">Сохранить в категорию</label>{!sourceJob && <button type="button" className="inline-action" onClick={createCourse}>Создать категорию</button>}</div><div className="course-select"><Folder size={16} /><select id="note-course" value={validDestination ? draft.courseId + (draft.category ? '/' + draft.category : '') : ''} aria-invalid={!!errors.courseId} aria-describedby={errors.courseId ? 'note-course-error' : undefined} onChange={event => {
           const [course, ...parts] = event.target.value.split('/')
           setParams({course, folder: parts.join('/'), ...(fromJob ? { fromJob } : {})}, {replace:true})
-        }}><CategoryOptions courses={sourceJob ? writableCourses.filter(course => course.id === sourceJob.courseId) : writableCourses}/></select><ChevronDown size={14} /></div>{errors.courseId && <p id="note-course-error" className="field-error" role="alert">{errors.courseId}</p>}</div>
+        }}>{!validDestination && <option value="" disabled>Выберите другую категорию</option>}<CategoryOptions courses={sourceJob ? writableCourses.filter(course => course.id === sourceJob.courseId) : writableCourses}/></select><ChevronDown size={14} /></div>{errors.courseId && <p id="note-course-error" className="field-error" role="alert">{errors.courseId}</p>}</div>
       </div>
+      {!validDestination && <p role="alert" className="field-error">Прежняя категория недоступна. Выберите новое место, чтобы продолжить.</p>}
+      {destination?.workspace === 'shared' && <p className="field-hint">Участники общей категории получат доступ к конспекту и его материалам.</p>}
       <div className="generation-layout">
         <section className="form-section"><div className="form-section-title"><h2>Источник</h2></div>
           {sourceJob ? <div className="selected-file"><FileText size={22}/><span><strong>{sourceJob.title}</strong><small>Готовая расшифровка{sourceJob.pdfName ? ' · ' + sourceJob.pdfName : ''}</small></span></div> : <>
@@ -188,7 +197,15 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
           {missingVideo && <p id="missing-video" className="field-hint">Видео «{draft.file?.name}» нужно выбрать заново после перезагрузки.</p>}
           <input hidden type="file" aria-label="Видеофайл" id="video-file" aria-describedby={errors.source ? 'source-error' : undefined} ref={fileInput} accept=".mp4,.mkv,.mov,.webm" onChange={event => chooseFile(event.target.files?.[0])} />
           {attachedVideo ? <div className="selected-file"><FileText size={22} /><span><strong title={attachedVideo.name}>{attachedVideo.name}</strong><small>{attachedVideo.size < 1024 * 1024 ? `${Math.max(1, Math.ceil(attachedVideo.size / 1024))} КБ` : `${(attachedVideo.size / 1024 / 1024).toFixed(1)} МБ`}</small></span><button type="button" className="icon-action" aria-label="Убрать видео" aria-describedby={errors.source ? 'source-error' : undefined} onClick={removeVideo}><X size={16} /></button></div>
-            : <button type="button" className={`dropzone ${dragging ? 'dragging' : ''}`} aria-invalid={!!errors.source} aria-describedby={errors.source ? 'source-error' : missingVideo ? 'missing-video' : undefined} onClick={() => fileInput.current?.click()} onDragOver={event => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); for (const file of Array.from(event.dataTransfer.files)) { if (/\.pdf$/i.test(file.name)) choosePdf(file); else chooseFile(file) } }}><span className="upload-icon"><Upload size={22} strokeWidth={1.5} /></span><strong>Выберите видео или перетащите сюда</strong><small>MP4, MKV, MOV, WebM · до 512 МБ · до 3 часов</small></button>}
+            : <button type="button" className={`dropzone ${dragging ? 'dragging' : ''}`} aria-invalid={!!errors.source} aria-describedby={errors.source ? 'source-error' : missingVideo ? 'missing-video' : undefined} onClick={() => fileInput.current?.click()} onDragOver={event => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const files = Array.from(event.dataTransfer.files)
+              const pdfs = files.filter(file => /\.pdf$/i.test(file.name))
+              const videos = files.filter(file => !pdfs.includes(file))
+              if (videos.length > 1 || pdfs.length + Number(!!attachedPdf) > 1) {
+                setErrors(previous => ({ ...previous, source: 'Выберите одно видео и не больше одной презентации.' }))
+                return
+              }
+              if (videos[0]) chooseFile(videos[0])
+              if (pdfs[0]) choosePdf(pdfs[0]) }}><span className="upload-icon"><Upload size={22} strokeWidth={1.5} /></span><strong>Выберите видео или перетащите сюда</strong><small>MP4, MKV, MOV, WebM · до 512 МБ · до 3 часов</small></button>}
           {errors.source && <p id="source-error" className="field-error" role="alert">{errors.source}
             {errors.storage && writableCourses.some(course => course.id === draft.courseId && course.role === 'owner') && <> <Link to={'/settings?course=' + draft.courseId + '#storage'} state={{ fromGeneration: true }}>Открыть хранилище</Link></>}
           </p>}
@@ -206,13 +223,14 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
           {sourceJob && errors.source && <p className="field-error" role="alert">{errors.source}</p>}
           {(sourceJob ? sourceJob.pdfName : attachedPdf) && <label className="slide-limit">Иллюстрации в тексте<select value={draft.slideLimit === null ? 'unlimited' : draft.slideLimit ?? 3} onChange={e => change('slideLimit', e.target.value === 'unlimited' ? null : Number(e.target.value))}>
             {[3,6,...(draft.slideLimit === 12 || draft.slideLimit === 24 ? [draft.slideLimit] : [])].map(n => <option key={n} value={n}>{slidePolicy(n)}</option>)}
-            <option value="unlimited">{slidePolicy(null)}</option><option value="0">{slidePolicy(0)}</option></select></label>}
+            <option value="unlimited">{slidePolicy(null)}</option><option value="0">{slidePolicy(0)}</option></select><small className="field-hint">Лимит влияет только на иллюстрации в конспекте. Модель с поддержкой изображений может анализировать все страницы PDF.</small></label>}
           {errors.pdf && <div><p id="pdf-error" className="field-error" role="alert">{errors.pdf}</p>{!draft.pdfName && <button type="button" className="inline-action" onClick={() => { if (pdfInput.current) pdfInput.current.value = ''; setErrors(previous => ({ ...previous, pdf: '' })) }}>Продолжить без PDF</button>}</div>}
         </section>
         <section className="form-section"><div className="form-section-title"><h2>Конспект</h2></div>
           <fieldset className="preset-field"><legend className="field-label">Формат материала</legend><div className="length-options preset-options">{(['lecture', 'seminar'] as const).map(preset => <button type="button" key={preset} aria-pressed={draft.preset === preset} onClick={() => change('preset', preset)}>{preset === 'lecture' ? 'Лекция' : 'Семинар'}</button>)}</div></fieldset>
           <fieldset><legend className="field-label">Объём</legend><div className="length-options">{(['short', 'medium', 'detailed'] as const).map(length => <button key={length} type="button" aria-pressed={!draft.wordGoal && draft.length === length} onClick={() => { change('wordGoal', ''); change('length', length) }}>{LENGTH_LABELS[length]}</button>)}</div></fieldset>
           <label className="word-limit">Ориентир в словах<input id="note-word-goal" type="number" min={100} max={5000} placeholder="По выбранному объёму" value={draft.wordGoal ?? ''} onChange={e => change('wordGoal', e.target.value)} aria-invalid={!!errors.wordGoal} aria-describedby={errors.wordGoal ? 'word-goal-error' : undefined} /></label>{errors.wordGoal && <p id="word-goal-error" className="field-error" role="alert">{errors.wordGoal}</p>}
+          <p className="field-hint">При превышении лимита модели длинный материал может обрабатываться по частям. Дополнительные запросы могут оплачиваться отдельно.</p>
           {!sourceJob && <div className="field-group"><label className="field-label" htmlFor="transcript-language">Язык речи</label><select id="transcript-language" value={draft.language} onChange={event => change('language', event.target.value as Draft['language'])}><option value="ru">Русский</option><option value="en">English</option><option value="auto">Определить автоматически</option></select></div>}
         </section>
       </div>

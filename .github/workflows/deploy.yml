@@ -1,0 +1,51 @@
+name: Build and publish LectureVault
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: lecturevault-main
+  cancel-in-progress: true
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build four images
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          build_image() {
+            local part=$1
+            shift
+            docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              -t "$image:$part-$GITHUB_SHA" "$@" .
+          }
+          build_image api -f deploy/Dockerfile.api --target api
+          build_image media -f deploy/Dockerfile.api --target media-local
+          build_image providers -f deploy/Dockerfile.providers
+          build_image web -f deploy/Dockerfile.web
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish release marker last
+        shell: bash
+        run: |
+          set -euo pipefail
+          for part in api media providers web; do
+            docker push "$IMAGE:$part-$GITHUB_SHA"
+          done
+          docker tag "$IMAGE:web-$GITHUB_SHA" "$IMAGE:latest"
+          docker push "$IMAGE:latest"

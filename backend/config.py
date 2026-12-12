@@ -35,6 +35,7 @@ class Settings:
     max_image: int = 10 * 1024 * 1024
     user_quota: int = 1024 * 1024 * 1024
     total_quota: int = 10 * 1024 * 1024 * 1024
+    backup_limit: int = field(default_factory=lambda: int(os.getenv('LV_BACKUP_MAX_BYTES', 16 * 1024**3)))
 
     def __post_init__(self):
         if self.stt_provider not in ('local', 'openrouter', 'openai'):

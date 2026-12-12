@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import tempfile
 from urllib.parse import urlsplit
 import wave
@@ -51,7 +52,7 @@ class SpeechEndpoint:
 
     @property
     def identity(self):
-        values = ['wav-stt-v1', self.provider, self.base_url, self.model, PCM_RATE, STT_CHUNK_SECONDS]
+        values = ['wav-stt-v2', self.provider, self.base_url, self.model, PCM_RATE, STT_CHUNK_SECONDS]
         return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
@@ -71,9 +72,25 @@ def pcm_fingerprint(stream):
     return digest.hexdigest(), frames / PCM_RATE
 
 
+def pause_boundary(pcm):
+    """Prefer the last quiet 120 ms in the final three seconds of mono PCM16."""
+    frames = len(pcm) // 2
+    window = PCM_RATE * 120 // 1000
+    start = max(frames // 2, frames - 3 * PCM_RATE)
+    for end in range(frames, start + window - 1, -window // 2):
+        samples = struct.iter_unpack('<h', pcm[(end - window) * 2:end * 2])
+        if sum(value * value for value, in samples) <= window * 200 ** 2:
+            return end if end == frames else end - window // 2
+    return frames
+
+
 def wav_chunks(stream):
     """Each request carries a playable WAV. Keep only the current chunk in memory."""
     while pcm := stream.readframes(PCM_RATE * STT_CHUNK_SECONDS):
+        if stream.tell() < stream.getnframes():
+            boundary = pause_boundary(pcm)
+            stream.setpos(stream.tell() - len(pcm) // 2 + boundary)
+            pcm = pcm[:boundary * 2]
         output = io.BytesIO()
         with wave.open(output, 'wb') as part:
             part.setparams((1, 2, PCM_RATE, 0, 'NONE', 'not compressed'))

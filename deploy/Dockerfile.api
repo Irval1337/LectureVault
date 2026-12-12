@@ -4,6 +4,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY backend/requirements.lock /tmp/requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.lock && groupadd -g 10001 lecturevault && useradd -u 10001 -g 10001 -m lecturevault && mkdir -p /data /jobs /backups /secrets/media /secrets/providers /secrets/auth /secrets/stt && chown -R 10001:10001 /data /jobs /backups /secrets
 FROM runtime AS api
+COPY backend/images.lock /tmp/images.lock
+RUN pip install --no-cache-dir --require-hashes -r /tmp/images.lock
 COPY backend/ /app/backend/
 COPY fixtures/demo-note.md /app/fixtures/demo-note.md
 USER 10001:10001

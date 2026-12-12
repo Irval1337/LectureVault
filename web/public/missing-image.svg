@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="65" viewBox="0 0 300 65">
+  <rect x="1" y="1" width="298" height="63" rx="6" fill="#334554" stroke="#90a5b8" stroke-dasharray="4 4"/>
+  <g font-family="sans-serif" text-anchor="middle" fill="#fff">
+    <text x="150" y="27" font-size="15">Изображение недоступно</text>
+    <text x="150" y="47" font-size="12">Загрузите файл в редакторе</text>
+  </g>
+</svg>

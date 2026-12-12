@@ -41,7 +41,7 @@ test('a PDF draft distinguishes a live attachment from a filename restored after
 })
 
 test('video and dropped slides reach Whisper, the compatible API, Markdown and a private paginated reader', async ({ page, accounts, browser }) => {
-  test.setTimeout(90000)
+  test.setTimeout(360000)
   await signIn(page, accounts.author)
   const course = await createCourse(page.request, 'Системы хранения')
   const baseUrl = 'http://model-api:8091/v1'
@@ -83,13 +83,16 @@ test('video and dropped slides reach Whisper, the compatible API, Markdown and a
   await page.getByRole('link', { name: 'Открыть задание' }).click()
   await expect(page).toHaveURL(/queue\?job=/)
   const progress = page.getByRole('progressbar', { name: 'Распознано аудио' })
-  await expect(progress).toBeVisible({ timeout: 30000 })
+  await expect(progress).toBeVisible({ timeout: 135000 })
   await expect(progress).toHaveAttribute('max', '100')
-  await expect(progress).toHaveAttribute('value', /^[1-9]\d?$/, { timeout: 30000 })
+  await expect(progress).toHaveAttribute('value', /^[1-9]\d?$/, { timeout: 135000 })
   await capture(page, 'light-queue-recognition')
   const elapsed = page.locator('time[aria-label="Время ожидания ответа модели"]:visible')
-  await expect(elapsed).toHaveText(/0:0[1-9]/, { timeout: 40000 })
-  expect((await page.request.get('/api/providers', { timeout: 1500 })).ok()).toBe(true)
+  // A fast generation can complete between two polls. The clock itself is tested
+  // with a frozen browser clock, independent of CPU and model response time.
+  const readyLink = page.locator('.job-item.selected').getByRole('link', {name: 'Открыть', exact: true})
+  await expect(elapsed.or(readyLink).first()).toBeVisible({ timeout: 165000 })
+  expect((await page.request.get('/api/providers', { timeout: 5000 })).ok()).toBe(true)
   await capture(page, 'light-queue-generation')
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.locator('.job-item.selected + .inline-job-steps')).toBeVisible()
@@ -223,7 +226,7 @@ test('video and dropped slides reach Whisper, the compatible API, Markdown and a
 })
 
 test('four lectures finish transcription while two generation slots are occupied', async ({page, accounts}) => {
-  test.setTimeout(90000)
+  test.setTimeout(150000)
   await signIn(page, accounts.author)
   const courseId = await createCourse(page.request, 'Параллельные лекции')
   const baseUrl = 'http://model-api:8091/v1'

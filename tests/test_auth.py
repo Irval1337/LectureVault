@@ -46,6 +46,8 @@ def test_verification_resend_invalidates_old_link_and_expired_links_fail(tmp_pat
         register_pending(c); old = token_for(settings, 'verify')
         assert c.post('/api/auth/resend-verification', json={'email': 'person@example.com'}).status_code == 200
         fresh = token_for(settings, 'verify'); assert fresh != old
+        with connect(settings) as db:
+            assert db.execute('SELECT count(*) FROM mail_outbox').fetchone()[0] == 1
         assert c.post('/api/auth/verify-email', json={'token': old}).status_code == 410
         with connect(settings) as db: db.execute('UPDATE auth_tokens SET expires=?', (now() - 1,))
         assert c.post('/api/auth/verify-email', json={'token': fresh}).status_code == 410
@@ -125,3 +127,35 @@ def test_interrupted_account_erasure_can_be_retried_after_restart(tmp_path):
     with TestClient(create_app(settings), headers=HEADERS) as c:
         assert c.post('/api/auth/login', json={'email': 'person@example.com', 'password': PASSWORD}).status_code == 200
         assert c.request('DELETE', '/api/account', json={'password': PASSWORD}).status_code == 200
+
+
+def test_mailer_drops_invalid_links_and_clears_failed_payloads(tmp_path, monkeypatch):
+    from backend import mailer
+    settings = settings_at(tmp_path)
+    settings.verify_email = True
+    with TestClient(create_app(settings), headers=HEADERS) as c:
+        register_pending(c)
+        with connect(settings) as db:
+            db.execute("UPDATE mail_outbox SET payload='invalid'")
+        c.post('/api/auth/resend-verification', json={'email':'person@example.com'}).raise_for_status()
+        with connect(settings) as db:
+            assert db.execute('SELECT count(*) FROM mail_outbox').fetchone()[0] == 1
+            db.execute('UPDATE auth_tokens SET expires=0')
+        assert deliver_one(settings)
+        with connect(settings) as db:
+            assert not db.execute('SELECT * FROM mail_outbox').fetchone()
+        c.post('/api/auth/resend-verification', json={'email':'person@example.com'}).raise_for_status()
+        with connect(settings) as db:
+            db.execute('UPDATE mail_outbox SET attempts=7')
+
+        def fail(*args):
+            raise OSError('SMTP offline')
+
+        monkeypatch.setattr(mailer, 'send', fail)
+        assert deliver_one(settings)
+        with connect(settings) as db:
+            assert tuple(db.execute('SELECT attempts,payload FROM mail_outbox').fetchone()) == (8, '')
+            db.execute('UPDATE mail_outbox SET created_at=1')
+        assert not deliver_one(settings)
+        with connect(settings) as db:
+            assert not db.execute('SELECT * FROM mail_outbox').fetchone()

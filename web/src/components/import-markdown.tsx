@@ -58,20 +58,28 @@ async function readMarkdown(file: File): Promise<Document> {
 }
 
 export default function MarkdownImportPage({ state }: { state: AppState }) {
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const writable = state.courses.filter(course => course.role === 'owner' || course.role === 'editor')
-  const [destination, setDestination] = useState(() => {
-    const root = writable.find(course => course.id === params.get('course'))
-    const folder = params.get('folder') || ''
-    return root ? root.id + (root.folders?.includes(folder) ? '/' + folder : '') : writable[0]?.id ?? ''
-  })
+  const [initialCourse] = useState(writable[0]?.id ?? '')
+  const folder = params.get('folder')
+  const destination = (params.get('course') ?? initialCourse) + (folder ? '/' + folder : '')
+  const setDestination = (value: string) => {
+    const [course, ...path] = value.split('/')
+    setParams({course, folder: path.join('/')}, {replace: true})
+  }
   const [documents, setDocuments] = useState<Document[]>([])
   const [selected, setSelected] = useState('')
   const [issues, setIssues] = useState<string[]>([])
   const [error, setError] = useState('')
   const [reading, setReading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [result, setResult] = useState<Result>()
+  const [previousResult, setResult] = useState<Result>()
+  const result = previousResult?.courseId === destination.split('/')[0] && previousResult.category === (folder || '') ? previousResult : undefined
+  useEffect(() => {
+    setResult(undefined)
+    setError('')
+    if (destination) setNewCategory(false)
+  }, [destination])
   const [dragging, setDragging] = useState(false)
   const [newCategory, setNewCategory] = useState(!writable.length)
   const [categoryName, setCategoryName] = useState('')
@@ -159,6 +167,7 @@ export default function MarkdownImportPage({ state }: { state: AppState }) {
     setError('')
     try {
       const imported = await library.importMarkdown(payload, courseId)
+      setDocuments([]); setSelected(''); setIssues([])
       setResult({ courseId, category, label: [course.title, ...folders].join(' › '), documents: imported })
       window.scrollTo({ top: 0, behavior: 'instant' })
     } catch (cause) { setError((cause as Error).message) }
@@ -195,6 +204,7 @@ export default function MarkdownImportPage({ state }: { state: AppState }) {
           </select></div>
           <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setNewCategory(true)}>Новая категория</Button>
         </div>
+        {!validDestination && <p className="field-error" role="alert">Категория недоступна. Выберите новое место для импорта.</p>}
         {course?.workspace === 'shared' && <p className="field-hint">Заметки будут доступны участникам общей категории.</p>}
       </>}
       {newCategory && <form onSubmit={createCategory} className="import-create-category">

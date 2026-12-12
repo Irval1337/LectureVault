@@ -9,7 +9,7 @@ export const pendingInvite = 'lecturevault.invitation'
 export function Invitation() {
   const navigate = useNavigate()
   const [token] = useState(() => location.hash.slice(1) || sessionStorage.getItem(pendingInvite) || '')
-  const [course, setCourse] = useState<{id: string; title: string; role: string}>()
+  const [course, setCourse] = useState<{id: string; title: string; role: string; currentRole?: string}>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -28,7 +28,7 @@ export function Invitation() {
     } catch(e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   return <><PageHeading title={course?.title ?? 'Приглашение в категорию'} />
-    {course && <p>Ваша роль — {course.role === 'editor' ? 'редактор' : 'читатель'}.</p>}
+    {course && <p>{course.currentRole === course.role ? 'У вас уже есть доступ. Ваша роль' : 'Ваша роль'} — {course.role === 'owner' ? 'владелец' : course.role === 'editor' ? 'редактор' : 'читатель'}.</p>}
     {error && <p className="field-error" role="alert">{error}</p>}
-    <div className="dialog-actions"><Button variant="ghost" onClick={() => { sessionStorage.removeItem(pendingInvite); navigate('/', {replace:true}) }}>В библиотеку</Button>{course && <Button disabled={busy} onClick={() => void accept()}>Принять приглашение</Button>}</div></>
+    <div className="dialog-actions"><Button variant="ghost" onClick={() => { sessionStorage.removeItem(pendingInvite); navigate('/', {replace:true}) }}>В библиотеку</Button>{course && <Button disabled={busy} onClick={() => void accept()}>{course.role === course.currentRole ? 'Открыть категорию' : 'Принять приглашение'}</Button>}</div></>
 }

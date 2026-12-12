@@ -25,6 +25,8 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 
 from .config import Settings
+from .note_quota import NoteUsage
+from .generated_notes import save_generated_note
 from .db import (connect, course_json, initialize, job_json, note_asset_ids,
                  note_asset_reference, note_json, now, replace_note_asset_ids, uid)
 from .media import (MAX_TRANSCRIPT_BYTES, Upload, discard_job_video,
@@ -236,7 +238,8 @@ def create_app(settings: Settings | None = None):
 
     def job_state(row):
         result = job_json(row)
-        retryable = row['status'] == 'failed' and result.get('videoArchive') not in ('queued', 'processing')
+        retryable = (row['status'] == 'failed' and result.get('videoArchive') not in ('queued', 'processing')
+                     and row['error_code'] not in ('API_CHANGED', 'INVALID_MODEL', 'NOTE_QUOTA_RESULT'))
         result['retryNeedsVideo'] = retryable and retry_needs_video(result)
         result['canRetry'] = retryable and not result['retryNeedsVideo']
         for internal in ('apiBase', 'sourceSha256', 'temporaryVideo', 'videoArchive', 'videoArchiveError',
@@ -258,16 +261,32 @@ def create_app(settings: Settings | None = None):
     def state(request: Request, user_id=Depends(user)):
         with connect(settings) as db:
             db.execute('BEGIN')
-            visible = db.execute("""SELECT c.*,ci.icon,CASE WHEN c.owner_id=? THEN 'owner' ELSE m.role END AS role
+            visible = db.execute("""SELECT c.*,owner.name AS owner_name,ci.icon,CASE WHEN c.owner_id=? THEN 'owner' ELSE m.role END AS role
                 FROM courses c JOIN users owner ON owner.id=c.owner_id AND owner.disabled=0
                 JOIN users viewer ON viewer.id=? AND viewer.disabled=0
                 LEFT JOIN course_icons ci ON ci.course_id=c.id
                 LEFT JOIN members m ON m.course_id=c.id AND m.user_id=viewer.id
                 WHERE c.owner_id=viewer.id OR (c.workspace='shared' AND m.role IS NOT NULL)
                 ORDER BY c.created_at""", (user_id, user_id))
-            courses = [{**course_json(row, row['role']), 'icon': row['icon'] or 'folder'} for row in visible]
+            courses = [{**course_json(row, row['role']), 'ownerName': row['owner_name'], 'icon': row['icon'] or 'folder'} for row in visible]
             ids = [c['id'] for c in courses]
             marks = ','.join('?' for _ in ids) or 'NULL'
+            stamps = db.execute(f'SELECT * FROM course_sync WHERE course_id IN ({marks}) ORDER BY course_id', ids).fetchall()
+            config = (settings.stt_provider, settings.stt_target, settings.transcription_allowed(request.state.session['email']))
+            def digest(value):
+                return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+            library_version = digest([user_id, courses, config, [(row['course_id'], row['library']) for row in stamps if row['library']]])
+            queue_version = digest([(row['course_id'], row['queue']) for row in stamps if row['queue']])
+            token = library_version + '.' + queue_version
+            since = request.headers.get('X-LectureVault-Sync', '')
+            if since == token:
+                running = db.execute(f"SELECT * FROM jobs WHERE status='transcribing' AND course_id IN ({marks})", ids)
+                progress = {row['id']: job_state(row).get('recognitionPercent') for row in running}
+                return {'sync': token, 'progress': progress}
+            if since.partition('.')[0] == library_version:
+                jobs = db.execute(f'SELECT * FROM jobs WHERE course_id IN ({marks}) ORDER BY created_at', ids)
+                return {'sync': token, 'jobs': [job_state(row) for row in jobs]}
             by_id = {c['id']: c for c in courses}
             for row in db.execute(f'SELECT course_id,path,icon FROM category_folders WHERE course_id IN ({marks}) ORDER BY path', ids):
                 root = by_id[row['course_id']]
@@ -276,7 +295,7 @@ def create_app(settings: Settings | None = None):
                     root.setdefault('folderIcons', {})[row['path']] = row['icon']
             notes = [dict(id=row['id'], courseId=row['course_id'], category=row['path'] or '', title=row['title'], markdown='', contentLoaded=False, origin=row['origin'], revision=row['revision'], createdAt=row['created_at'], updatedAt=row['updated_at'], jobId=row['job_id'], isMock=bool(row['is_mock']), createdBy=row['created_by']) for row in db.execute(f'SELECT id,course_id,title,origin,revision,created_at,updated_at,job_id,is_mock,created_by,path FROM notes LEFT JOIN note_categories ON note_categories.note_id=notes.id WHERE course_id IN ({marks}) ORDER BY created_at', ids)]
             jobs = [job_state(row) for row in db.execute(f'SELECT * FROM jobs WHERE course_id IN ({marks}) ORDER BY created_at', ids)]
-        return {'version': 1, 'courses': courses, 'notes': notes, 'jobs': jobs,
+        return {'version': 1, **({'sync': token} if since else {}), 'courses': courses, 'notes': notes, 'jobs': jobs,
                 'transcriptionProvider': settings.stt_provider,
                 **({'transcriptionHost': settings.stt_host, 'transcriptionTarget': settings.stt_target}
                    if settings.stt_provider != 'local' else {}),
@@ -348,16 +367,17 @@ def create_app(settings: Settings | None = None):
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             access(db, course_id, user_id, owner=True)
+            expires = now() + 86400000
             db.execute('INSERT OR REPLACE INTO course_invites VALUES (?,?,?,?)',
-                       (course_id, hashlib.sha256(token.encode()).hexdigest(), role, now() + 86400000))
-        return {'token': token}
+                       (course_id, hashlib.sha256(token.encode()).hexdigest(), role, expires))
+        return {'token': token, 'role': role, 'expires': expires}
 
     @app.get('/api/courses/{course_id}/invite')
     def invite_status(course_id: str, user_id=Depends(user)):
         with connect(settings) as db:
             access(db, course_id, user_id, owner=True)
-            row = db.execute('SELECT role FROM course_invites WHERE course_id=? AND expires>?', (course_id, now())).fetchone()
-        return {'active': bool(row), 'role': row['role'] if row else None}
+            row = db.execute('SELECT role,expires FROM course_invites WHERE course_id=? AND expires>?', (course_id, now())).fetchone()
+        return {'active': bool(row), 'role': row['role'] if row else None, 'expires': row['expires'] if row else None}
 
     @app.delete('/api/courses/{course_id}/invite')
     def revoke_invite(course_id: str, user_id=Depends(user)):
@@ -378,8 +398,10 @@ def create_app(settings: Settings | None = None):
             row = db.execute('SELECT i.*, c.title, c.owner_id FROM course_invites i JOIN courses c ON c.id=i.course_id JOIN users u ON u.id=c.owner_id WHERE i.digest=? AND i.expires>? AND u.disabled=0', (digest, now())).fetchone()
             if not row:
                 raise HTTPException(404, 'Ссылка истекла, отозвана или уже использована.')
-            if action == 'accept' and user_id != row['owner_id']:
-                member = db.execute('SELECT role FROM members WHERE course_id=? AND user_id=?', (row['course_id'], user_id)).fetchone()
+            member = db.execute('SELECT role FROM members WHERE course_id=? AND user_id=?', (row['course_id'], user_id)).fetchone()
+            current = 'owner' if user_id == row['owner_id'] else member['role'] if member else None
+            effective = current if current in ('editor', 'owner') else row['role']
+            if action == 'accept' and effective != current:
                 if not member and db.execute('SELECT count(*) FROM members WHERE course_id=?', (row['course_id'],)).fetchone()[0] >= 100:
                     raise HTTPException(422, 'В категории уже 100 участников.')
                 db.execute("UPDATE courses SET workspace='shared' WHERE id=?", (row['course_id'],))
@@ -388,7 +410,7 @@ def create_app(settings: Settings | None = None):
                 elif row['role'] == 'editor' and member['role'] == 'viewer':
                     db.execute("UPDATE members SET role='editor' WHERE course_id=? AND user_id=?", (row['course_id'], user_id))
                 db.execute('DELETE FROM course_invites WHERE digest=?', (digest,))
-            return {'id': row['course_id'], 'title': row['title'], 'role': row['role']}
+            return {'id': row['course_id'], 'title': row['title'], 'role': effective, 'currentRole': current}
 
     @app.get('/api/courses/{course_id}/members')
     def members(course_id: str, user_id=Depends(user)):
@@ -487,6 +509,7 @@ def create_app(settings: Settings | None = None):
             access(db, body.courseId, user_id, write=True)
             check_folder(db, body.courseId, body.category)
             consume_limit(db, 'markdown-import:' + user_id, 30, 3600)
+            usage = NoteUsage.read(db, body.courseId)
             for doc in body.documents:
                 title = doc.title.strip()
                 existing = db.execute("""SELECT n.id FROM notes n LEFT JOIN note_categories nc ON nc.note_id=n.id
@@ -495,7 +518,7 @@ def create_app(settings: Settings | None = None):
                 if existing:
                     output.append({'id': existing['id'], 'title': title, 'status': 'existing'})
                 else:
-                    check_note_quota(db, body.courseId, doc.markdown)
+                    check_note_quota(db, body.courseId, doc.markdown, usage=usage)
                     note_id = insert_document(db, body.courseId, body.category, title, doc.markdown, user_id)
                     output.append({'id': note_id, 'title': title, 'status': 'imported'})
         return {'documents': output}
@@ -684,29 +707,41 @@ def create_app(settings: Settings | None = None):
     def inside_branch(path, branch):
         return not branch or path == branch or path.startswith(branch + '/')
 
-    def category_access_confirmation(db, source, target, path, parent):
+    def category_access_confirmation(db, source, target, path, parent, note=None):
         def sharing(course):
-            if course['workspace'] != 'shared':
-                return [], None
             members = db.execute('SELECT user_id,role FROM members WHERE course_id=? ORDER BY user_id', (course['id'],))
             invite = db.execute('SELECT digest FROM course_invites WHERE course_id=? AND expires>?', (course['id'], now())).fetchone()
             return [tuple(member) for member in members], invite['digest'] if invite else None
 
         source_members, source_invite = sharing(source)
         target_members, target_invite = sharing(target)
-        access_changes = source['workspace'] != target['workspace'] or source_members != target_members or target_invite
-        invite_ends = source_invite and not path
+        access_changes = (source['owner_id'] != target['owner_id'] or source['workspace'] != target['workspace']
+                          or source_members != target_members or target_invite)
+        invite_ends = not note and source_invite and not path
         if not access_changes and not invite_ends:
             return None
         messages = []
-        if access_changes:
-            messages.append('Перемещённая ветка получит права доступа категории назначения.')
+        if note:
+            count = db.execute('SELECT count(*) FROM note_revisions WHERE note_id=?', (note['id'],)).fetchone()[0]
+            history = (f'Редакторы увидят прежние версии заметки ({count}). ' if count else
+                       'У заметки нет предыдущих версий. ')
+            messages.append(history + 'При переносе участникам станут доступны вложения и материалы задания.')
+        elif access_changes:
+            messages.append('Перемещённая ветка получит права доступа категории назначения. Это касается истории, вложений и заданий.')
+            if not path:
+                messages.append('Вместе с корневой категорией переместятся все её файлы, даже если они отсутствуют в сохранённых заметках.')
+        owner = db.execute('SELECT name FROM users WHERE id=?', (target['owner_id'],)).fetchone()[0]
+        editors = sum(role == 'editor' for _, role in target_members)
+        messages.append(f'Владелец — {owner}. Редакторов — {editors}, читателей — {len(target_members) - editors}.')
+        if target_invite:
+            messages.append('По ранее выданной ссылке сюда сможет присоединиться ещё один участник.')
         if invite_ends:
             messages.append('Пригласительная ссылка исходной категории перестанет действовать.')
         snapshot = (source['id'], path, target['id'], parent, source['workspace'], target['workspace'],
-                    source_members, target_members, source_invite, target_invite)
+                    source_members, target_members, source_invite, target_invite, source['owner_id'], target['owner_id'],
+                    (note['id'], note['revision']) if note else None)
         return {
-            'code': 'CATEGORY_ACCESS_CHANGE',
+            'code': 'NOTE_ACCESS_CHANGE' if note else 'CATEGORY_ACCESS_CHANGE',
             'message': ' '.join(messages),
             'confirmation': hashlib.sha256(json.dumps(snapshot).encode()).hexdigest(),
         }
@@ -801,14 +836,19 @@ def create_app(settings: Settings | None = None):
                            ((note_id, new) for note_id, new in moving_notes.items() if new))
             if not same_course:
                 if path:
-                    db.executemany('UPDATE notes SET course_id=? WHERE id=?', ((target_id, note_id) for note_id in moving_notes))
+                    db.executemany('UPDATE notes SET course_id=?,revision=revision+1 WHERE id=?', ((target_id, note_id) for note_id in moving_notes))
                 else:
-                    db.execute('UPDATE notes SET course_id=? WHERE course_id=?', (target_id, course_id))
+                    db.execute('UPDATE notes SET course_id=?,revision=revision+1 WHERE course_id=?', (target_id, course_id))
             for row, payload, new in moves:
                 payload.update(courseId=target_id, category=new)
                 for key in job_asset_keys:
                     if payload.get(key) in replacements:
                         payload[key] = replacements[payload[key]]
+                if replacements:
+                    pending = db.execute('SELECT markdown FROM pending_results WHERE job_id=?', (row['id'],)).fetchone()
+                    if pending:
+                        db.execute('UPDATE pending_results SET markdown=? WHERE job_id=?',
+                                   (replace_note_asset_ids(pending['markdown'], replacements), row['id']))
                 db.execute('UPDATE jobs SET course_id=?,payload=? WHERE id=?', (target_id, json.dumps(payload), row['id']))
             if not path:
                 db.execute('DELETE FROM members WHERE course_id=?', (course_id,))
@@ -830,6 +870,11 @@ def create_app(settings: Settings | None = None):
                     raise HTTPException(403, 'Перенести заметку в другую категорию может её автор или владелец исходной категории.')
                 target, target_role = access(db, target_id, user_id, write=True)
                 check_folder(db, target_id, path)
+                change = category_access_confirmation(db, source, target, '', path, note)
+                if change and body.get('confirmation') != change['confirmation']:
+                    raise HTTPException(409, change)
+                if body.get('currentCopy') is True:
+                    return {'ok': True, 'copyId': publish_copy(db, note, target, target_role, path, user_id)}
                 transfer_note(db, note, source, target, target_role, path, user_id)
             elif body.get('existingOnly'):
                 check_folder(db, target_id, path)
@@ -890,6 +935,10 @@ def create_app(settings: Settings | None = None):
         assets = db.execute('SELECT * FROM assets WHERE course_id=?', (source_id,)).fetchall()
         for asset in assets:
             asset_id, note_id, job_id = asset['id'], asset['note_id'], asset['job_id']
+            if note_id in moving_notes and asset['mime'].startswith('image/') and asset_id not in inside_assets:
+                # A staged editor upload is not part of the published branch.
+                db.execute('UPDATE assets SET note_id=NULL WHERE id=?', (asset_id,))
+                continue
             owned_by_branch = note_id in moving_notes or job_id in moving_jobs
             if not owned_by_branch and asset_id not in inside_assets:
                 continue
@@ -909,7 +958,7 @@ def create_app(settings: Settings | None = None):
                     continue
                 markdown = replace_note_asset_ids(row['markdown'], replacements)
                 if markdown != row['markdown']:
-                    db.execute('UPDATE notes SET markdown=?,revision=revision+1 WHERE id=?', (markdown, row['id']))
+                    db.execute('UPDATE notes SET markdown=? WHERE id=?', (markdown, row['id']))
             bindings = {'notes': json.dumps(list(moving_notes)), 'assets': json.dumps(replacements)}
             versions = db.execute("""SELECT DISTINCT r.note_id,r.revision,r.markdown FROM note_revisions r
                 JOIN note_revision_assets ra ON ra.note_id=r.note_id AND ra.revision=r.revision
@@ -923,6 +972,24 @@ def create_app(settings: Settings | None = None):
                 WHERE note_id IN (SELECT value FROM json_each(:notes))
                   AND asset_id IN (SELECT key FROM json_each(:assets))""", bindings)
         return replacements
+
+    def publish_copy(db, note, target, role, path, user_id):
+        """Fork the visible document only. Never transfer its history or job."""
+        refs = note_asset_ids(note['markdown'])
+        target_id, owner = target['id'], target['owner_id']
+        check_note_quota(db, target_id, note['markdown'])
+        before = storage_usage(db, owner)
+        percent, editor_before = editor_usage(db, owner) if role == 'editor' else (0, 0)
+        copy_id = insert_document(db, target_id, path, note['title'], note['markdown'], user_id)
+        assets = db.execute("""SELECT * FROM assets WHERE course_id=? AND id IN (SELECT value FROM json_each(?))
+            AND (mime LIKE 'image/%' OR mime IN ('application/pdf','text/plain'))""",
+            (note['course_id'], json.dumps(sorted(refs)))).fetchall()
+        if len(assets) != len(refs):
+            raise HTTPException(409, 'Проверьте недоступные ссылки на вложения перед копированием.')
+        ids = {a['id']: copy_asset_reference(db, a, target_id, copy_id, None, user_id) for a in assets}
+        db.execute('UPDATE notes SET markdown=? WHERE id=?', (replace_note_asset_ids(note['markdown'], ids), copy_id))
+        check_transfer_capacity(db, owner, role, before, percent, editor_before)
+        return copy_id
 
     def transfer_note(db, note, source, target, target_role, path, user_id):
         note_id, job_id = note['id'], note['job_id']
@@ -950,6 +1017,9 @@ def create_app(settings: Settings | None = None):
         replacements = {}
         for asset in assets:
             asset_id = asset['id']
+            if asset['mime'].startswith('image/') and asset_id not in asset_ids:
+                db.execute('UPDATE assets SET note_id=NULL WHERE id=?', (asset_id,))
+                continue
             uploader = user_id if changes_owner else asset['created_by']
             if (asset['note_id'] not in (None, note_id) or asset['job_id'] not in (None, job_id)
                     or (source['owner_id'] != user_id and asset['created_by'] != user_id)
@@ -965,8 +1035,8 @@ def create_app(settings: Settings | None = None):
         markdown = replace_note_asset_ids(note['markdown'], replacements)
         if changes_owner:
             check_note_quota(db, target_id, markdown)
-        db.execute('UPDATE notes SET course_id=?,markdown=?,revision=revision+? WHERE id=?',
-                   (target_id, markdown, int(markdown != note['markdown']), note_id))
+        db.execute('UPDATE notes SET course_id=?,markdown=?,revision=revision+1 WHERE id=?',
+                   (target_id, markdown, note_id))
         for old, new in replacements.items():
             db.execute('UPDATE note_revision_assets SET asset_id=? WHERE note_id=? AND asset_id=?', (new, note_id, old))
         for version in versions:
@@ -981,6 +1051,9 @@ def create_app(settings: Settings | None = None):
                     payload[key] = replacements[payload[key]]
             db.execute('UPDATE jobs SET course_id=?,payload=? WHERE id=?', (target_id, json.dumps(payload), job_id))
 
+        check_transfer_capacity(db, owner, target_role, before, editor_percent, editor_before, changes_owner)
+
+    def check_transfer_capacity(db, owner, target_role, before, editor_percent, editor_before, changes_owner=False):
         after = storage_usage(db, owner)
         used_before = before['stored'] + before['reserved']
         used_after = after['stored'] + after['reserved']
@@ -1034,8 +1107,8 @@ def create_app(settings: Settings | None = None):
                 refs.update(payload[key] for key in ('pdfAssetId', 'transcriptAssetId') if payload.get(key))
             rows = db.execute("""SELECT id,name,path FROM assets WHERE course_id=?
                 AND (mime LIKE 'image/%' OR mime IN ('application/pdf','text/plain'))
-                AND (note_id=? OR id IN (SELECT value FROM json_each(?))) ORDER BY name,id""",
-                              (note['course_id'], note_id, json.dumps(sorted(refs))))
+                AND id IN (SELECT value FROM json_each(?)) ORDER BY name,id""",
+                              (note['course_id'], json.dumps(sorted(refs))))
             for row in rows:
                 path = Path(row['path'])
                 if path not in entries:
@@ -1082,15 +1155,29 @@ def create_app(settings: Settings | None = None):
         db.execute('UPDATE assets SET created_by=? WHERE id=?', (user_id, item.id))
         return path
 
+    def validate_image(path, mime):
+        from PIL import Image
+        formats = {'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WEBP'}
+        try:
+            with Image.open(path, formats=[formats[mime]]) as image:
+                if image.width * image.height > 24_000_000 or getattr(image, 'n_frames', 1) > 1:
+                    raise HTTPException(422, 'Выберите статичное изображение до 24 мегапикселей.')
+                image.verify()
+            with Image.open(path, formats=[formats[mime]]) as image:
+                image.load()
+        except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+            raise HTTPException(422, 'Изображение повреждено или не читается. Выберите другой файл.') from None
+
     async def store_file(file: UploadFile, directory: Path, limit: int, kind: str, leases):
         field = 'pdf' if kind == 'pdf' else 'source'
         label = {'video': 'Видео', 'pdf': 'PDF', 'image': 'Изображение'}[kind]
-        filename = (file.filename or '').replace('\\', '/').split('/')[-1][:180]
+        filename = (file.filename or '').replace('\\', '/').split('/')[-1]
         suffix = Path(filename).suffix.lower()
         allowed = {'video': {'.mp4', '.mkv', '.mov', '.webm'}, 'pdf': {'.pdf'}, 'image': {'.png', '.jpg', '.jpeg', '.webp'}}[kind]
         if suffix not in allowed:
             raise HTTPException(422, {'field': field, 'message': f'{label}: неподдерживаемый формат.'})
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        filename = filename[:-len(suffix)][:180 - len(suffix)] + suffix
         asset_id = uid()
         path = directory / f'{asset_id}{suffix}'
         # A stopped API may leave a partial upload before the asset transaction.
@@ -1130,6 +1217,8 @@ def create_app(settings: Settings | None = None):
                     mime = 'image/webp'
             if not size or not mime:
                 raise HTTPException(422, {'field': field, 'message': f'{label}: содержимое не соответствует формату или файл пуст.'})
+            if kind == 'image':
+                await run_in_threadpool(validate_image, path, mime)
             return Upload(asset_id, filename, mime, str(path), size, digest)
         except BaseException:
             path.unlink(missing_ok=True)
@@ -1148,7 +1237,8 @@ def create_app(settings: Settings | None = None):
             with connect(settings) as db:
                 db.execute('BEGIN IMMEDIATE')
                 current_note = entity(db, 'notes', note_id, user_id, write=True)
-                course_id = current_note['course_id']
+                if current_note['course_id'] != course_id:
+                    raise HTTPException(409, 'Категория изменилась во время загрузки. Проверьте назначение.')
                 check_quota(db, user_id, course_id, uploads=(item,))
                 save_upload(db, course_id, note_id, None, item, user_id)
         except BaseException:
@@ -1388,11 +1478,19 @@ def create_app(settings: Settings | None = None):
                 WHERE course_id=? AND json_extract(payload,'$.pdfAssetId')=?""", (asset['course_id'], asset['id']))
         remove_asset(db, settings, asset)
 
-    def check_note_quota(db, course_id, markdown, replacing=None):
-        owner = db.execute('SELECT owner_id FROM courses WHERE id=?', (course_id,)).fetchone()['owner_id']
-        used = db.execute('SELECT count(*),coalesce(sum(length(CAST(n.markdown AS BLOB))),0) FROM notes n JOIN courses c ON c.id=n.course_id WHERE c.owner_id=? AND n.id!=?', (owner, replacing or '')).fetchone()
-        if used[0] >= 5000 or used[1] + len(markdown.encode()) > 25 * 1024 * 1024:
-            raise HTTPException(507, 'Лимит заметок владельца категории исчерпан. Удалите ненужные заметки.')
+    def check_note_quota(db, course_id, markdown=None, replacing=None, usage=None):
+        if not (usage or NoteUsage.read(db, course_id, replacing)).reserve(markdown):
+            raise HTTPException(507, {'code': 'NOTE_QUOTA', 'message': 'Лимит заметок владельца категории исчерпан. Удалите ненужные заметки.'})
+
+    @app.get('/api/courses/{course_id}/generation-capacity')
+    def generation_capacity(course_id: str, key: UUID4 | None = None, user_id=Depends(user)):
+        with connect(settings) as db:
+            access(db, course_id, user_id, write=True)
+            if key and previous_submission(db, user_id, key):
+                return {'available': True}
+            check_note_quota(db, course_id)
+            check_job_capacity(db, user_id)
+        return {'available': True}
 
     def previous_submission(db, user_id, key):
         return db.execute("""SELECT s.signature,j.id,j.course_id FROM job_submissions s
@@ -1444,6 +1542,7 @@ def create_app(settings: Settings | None = None):
             if body.mode == 'real' and not body.reuseJobId:
                 require_transcription(db, user_id, target)
             check_job_capacity(db, user_id)
+            check_note_quota(db, body.courseId)
             check_quota(db, user_id, course_id=body.courseId)
         if body.reuseJobId:
             if body.mode != 'real' or video or pdf or body.sourceType != 'file':
@@ -1513,6 +1612,7 @@ def create_app(settings: Settings | None = None):
                 access(db, body.courseId, user_id, write=True)
                 check_folder(db, body.courseId, body.category)
                 check_job_capacity(db, user_id)
+                check_note_quota(db, body.courseId)
                 if body.reuseJobId:
                     payload.update(reusable_materials(db, body, user_id))
                     payload.update(sttProvider=None, sttDestination=None)
@@ -1577,17 +1677,48 @@ def create_app(settings: Settings | None = None):
                 discard_job_video(db, settings, job)
         return {'ok': True}
 
+    def pending_result(db, job_id, user_id):
+        job = sender_job(db, job_id, user_id)
+        row = db.execute('SELECT markdown FROM pending_results WHERE job_id=? AND sender_id=? AND expires>?',
+                         (job_id, user_id, now())).fetchone()
+        if job['errorCode'] != 'NOTE_QUOTA_RESULT' or not row:
+            raise HTTPException(410, 'Временный результат уже сохранён или срок его хранения истёк.')
+        return row['markdown']
+
+    @app.get('/api/jobs/{job_id}/result.md')
+    def download_result(job_id: str, user_id=Depends(user)):
+        with connect(settings) as db:
+            db.execute('BEGIN')
+            markdown = pending_result(db, job_id, user_id)
+        return Response(markdown, media_type='text/markdown',
+                        headers={'Content-Disposition': 'attachment; filename=lecture.md', 'Cache-Control': 'no-store'})
+
+    @app.post('/api/jobs/{job_id}/save-result')
+    def save_result(job_id: str, user_id=Depends(user)):
+        with connect(settings) as db:
+            db.execute('BEGIN IMMEDIATE')
+            markdown = pending_result(db, job_id, user_id)
+            note_id = save_generated_note(db, job_id, markdown)
+            if not note_id:
+                raise HTTPException(507, 'Освободите место или скачайте результат до истечения срока хранения.')
+            return {'noteId': note_id}
+
     def check_retry(db, job_id, user_id, target, uploading):
         job = sender_job(db, job_id, user_id)
         if job['status'] != 'failed':
             raise HTTPException(409, 'Состояние задания уже изменилось.')
         if job.get('videoArchive') in ('queued', 'processing'):
             raise HTTPException(409, 'Дождитесь сохранения расшифровки исходного видео.')
+        if job['errorCode'] == 'NOTE_QUOTA_RESULT':
+            raise HTTPException(409, 'Сохраните готовый результат без повторного вызова модели.')
+        if job['errorCode'] in ('API_CHANGED', 'INVALID_MODEL'):
+            raise HTTPException(409, 'Создайте задание с актуальными настройками модели.')
         if retry_needs_video(job) != uploading:
             message = ('Исходное видео удалено. Выберите видеофайл для повторной попытки.' if not uploading
                        else 'Для повторной попытки уже есть исходные материалы.')
             raise HTTPException(409, message)
         check_job_capacity(db, user_id)
+        check_note_quota(db, job['courseId'])
         if job.get('mode') != 'mock' and (uploading or not job.get('transcriptAssetId')):
             return job, require_transcription(db, user_id, target)
         return job, (None, None)
@@ -1653,9 +1784,27 @@ def create_app(settings: Settings | None = None):
                     if not data.title.strip():
                         raise ValueError()
                 except ValueError:
-                    raise HTTPException(422, 'Некорректное название импортируемого категории.') from None
-                mapping[c['id']] = uid()
-                db.execute('INSERT INTO courses VALUES (?,?,?,?,?)', (mapping[c['id']], data.title.strip(), 'personal', user_id, now()))
+                    raise HTTPException(422, 'Некорректное название импортируемой категории.') from None
+                try:
+                    root = insert_course(db, data.title.strip(), 'personal', user_id)
+                except HTTPException as error:
+                    if error.status_code != 409:
+                        raise
+                    # Keep migrated material private and separate from any existing shared category.
+                    titles = {r[0].casefold() for r in db.execute('SELECT title FROM courses WHERE owner_id=?', (user_id,))}
+                    for index in range(1, 102):
+                        suffix = f' (импорт {index})'
+                        title = data.title.strip()[:80-len(suffix)] + suffix
+                        if title.casefold() not in titles:
+                            root = insert_course(db, title, 'personal', user_id)
+                            break
+                mapping[c['id']] = root
+                paths = c.get('folders', [])
+                if not isinstance(paths, list) or len(paths) > 500:
+                    raise HTTPException(422, 'Проверьте список подкатегорий.')
+                for path in paths:
+                    ensure_folders(db, root, folder_parts(path))
+            usage = NoteUsage.read(db, next(iter(mapping.values()))) if mapping else None
             for n in notes:
                 if not isinstance(n, dict) or not isinstance(n.get('courseId'), str):
                     raise HTTPException(422, 'Некорректная импортируемая заметка.')
@@ -1667,11 +1816,10 @@ def create_app(settings: Settings | None = None):
                     raise HTTPException(422, 'Некорректное название или Markdown заметки.') from None
                 if not data.courseId:
                     raise HTTPException(422, 'У заметки отсутствует категория.')
-                check_note_quota(db, data.courseId, data.markdown)
-                timestamp = now()
-                db.execute("""INSERT INTO notes(id,course_id,title,markdown,origin,created_at,updated_at,created_by,updated_by)
-                            VALUES (?,?,?,?,'manual',?,?,?,?)""",
-                           (uid(), data.courseId, data.title, data.markdown, timestamp, timestamp, user_id, user_id))
+                check_note_quota(db, data.courseId, data.markdown, usage=usage)
+                parts = folder_parts(n.get('category', ''))
+                ensure_folders(db, data.courseId, parts)
+                insert_document(db, data.courseId, '/'.join(parts), data.title.strip(), data.markdown, user_id)
             db.execute('INSERT INTO imports VALUES (?,?)', (user_id, digest))
         return {'imported': len(notes), 'courses': len(courses)}
 

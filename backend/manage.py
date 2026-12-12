@@ -29,6 +29,21 @@ def clear_access(db):
     db.execute('UPDATE users SET password_hash=?', (DUMMY_HASH,))
 
 
+def verify_assets(db, roots):
+    """Check physical blobs once, but validate every reference including old databases."""
+    hashes = {}
+    has_digest = any(column[1] == 'sha256' for column in db.execute('PRAGMA table_info(assets)'))
+    for raw, size, expected in db.execute('SELECT path,size,' + ('sha256' if has_digest else 'NULL') + ' FROM assets'):
+        path = Path(relocate(raw, roots))
+        if not any(regular_upload(path, target) for _, target in roots) or path.stat().st_size != size:
+            raise SystemExit(f'Missing or incomplete attachment: {path.name}')
+        if expected and path not in hashes:
+            with path.open('rb') as stream:
+                hashes[path] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if expected and hashes[path] != expected:
+            raise SystemExit(f'Attachment checksum mismatch: {path.name}')
+
+
 def backup(settings, output):
     """Run with writers stopped. Publish the archive only after closing the gzip stream."""
     output = Path(output)
@@ -51,6 +66,7 @@ def backup(settings, output):
             target.execute('VACUUM')
             if target.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise SystemExit('Invalid backup database')
+            verify_assets(target, [(settings.data / 'assets', settings.data / 'assets'), (settings.jobs, settings.jobs)])
         pending = Path(directory) / 'archive.tmp'
         with pending.open('xb') as destination:
             os.fchmod(destination.fileno(), 0o600)
@@ -59,8 +75,11 @@ def backup(settings, output):
                 for path, name in [(settings.data / 'assets', 'data/assets'), (settings.jobs, 'jobs')]:
                     if path.exists():
                         archive.add(path, arcname=name, recursive=True, filter=backup_member(path, name))
+                file_sizes = {item.name: item.size for item in archive.getmembers() if item.isfile()}
                 manifest = Path(directory) / 'manifest.json'
-                manifest.write_text(json.dumps({'version': 1, 'createdAt': datetime.now(timezone.utc).isoformat(), 'providersIncluded': False, 'dataRoot': str(settings.data), 'jobsRoot': str(settings.jobs)}))
+                manifest.write_text(json.dumps({'version': 2, 'files': file_sizes, 'unpackedBytes': sum(file_sizes.values()), 'createdAt': datetime.now(timezone.utc).isoformat(), 'providersIncluded': False, 'dataRoot': str(settings.data), 'jobsRoot': str(settings.jobs)}))
+                if sum(file_sizes.values()) + manifest.stat().st_size > settings.backup_limit:
+                    raise SystemExit('Backup exceeds LV_BACKUP_MAX_BYTES. Adjust both backup and restore limits.')
                 archive.add(manifest, arcname='manifest.json')
         try:
             os.link(pending, output)
@@ -112,9 +131,14 @@ def restore(settings, source):
         raise SystemExit('Restore requires empty volumes; existing data is never overwritten')
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        unpack_backup(source, root, settings.total_quota + 1024**3)
+        unpack_backup(source, root, settings.backup_limit)
         metadata = json.loads((root / 'manifest.json').read_text())
-        if metadata.get('version') != 1:
+        if metadata.get('version') == 2:
+            files = {str(f.relative_to(root)): f.stat().st_size for f in root.rglob('*')
+                     if f.is_file() and f != root / 'manifest.json'}
+            if files != metadata.get('files') or sum(files.values()) != metadata.get('unpackedBytes'):
+                raise SystemExit('Incomplete archive or incorrect file sizes')
+        elif metadata.get('version') != 1:
             raise SystemExit('Unsupported backup version')
         roots = [(Path(metadata['dataRoot']), settings.data), (Path(metadata['jobsRoot']), settings.jobs)]
         database = root / 'data' / 'lecturevault.sqlite3'
@@ -123,6 +147,8 @@ def restore(settings, source):
         with sqlite3.connect(database) as db:
             if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise SystemExit('Invalid database')
+            verify_assets(db, [(Path(metadata['dataRoot']) / 'assets', root / 'data/assets'),
+                               (Path(metadata['jobsRoot']), root / 'jobs')])
             for asset_id, path in db.execute('SELECT id,path FROM assets').fetchall():
                 db.execute('UPDATE assets SET path=? WHERE id=?', (relocate(path, roots), asset_id))
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_garbage'").fetchone():

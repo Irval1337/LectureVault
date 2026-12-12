@@ -6,6 +6,8 @@ from urllib.parse import quote
 from zipfile import ZipFile
 
 import pytest
+
+from tests.images import PNG
 from fastapi.testclient import TestClient
 
 from backend.api import create_app
@@ -175,10 +177,10 @@ def test_note_archive_preserves_local_images_and_only_exports_authorized_files(e
     shared_note = note(c, shared)
     private_note = note(c, private)
     route = f"/api/notes/{shared_note['id']}"
-    image = b'\x89PNG\r\n\x1a\nshared image'
+    image = PNG + b'shared image'
     img = c.post(route + '/assets', files={'file': ('моя схема.png', image)}).raise_for_status().json()['url']
     secret = c.post(f"/api/notes/{private_note['id']}/assets",
-                    files={'file': ('private.png', b'\x89PNG\r\n\x1a\nprivate file')}).raise_for_status().json()['url']
+                    files={'file': ('private.png', PNG + b'private file')}).raise_for_status().json()['url']
     markdown = f'![Схема]({img})\n\n[То же вложение]({img})\n\n[Чужой файл]({secret})'
     c.patch(route, json={'title': 'Схема / теория', 'markdown': markdown, 'revision': 1}).raise_for_status()
     login(c, 'reader')
@@ -237,7 +239,7 @@ def test_assets_signatures_quota_acl_and_symlinks(env):
     n = note(c, course(c)); url = f"/api/notes/{n['id']}/assets"
     assert c.post(url, files={'file': ('x.svg', b'<svg/>', 'image/svg+xml')}).status_code == 422
     assert c.post(url, files={'file': ('x.png', b'not png', 'image/png')}).status_code == 422
-    image = b'\x89PNG\r\n\x1a\nsynthetic'
+    image = PNG + b'synthetic'
     response = c.post(url, files={'file': ('../../x.png', image, 'image/png')})
     assert response.status_code == 201
     asset_url = response.json()['url']; assert c.get(asset_url).content == image
@@ -387,7 +389,7 @@ def test_editor_storage_limit_applies_to_new_owner_bytes(env):
     share(c, cid, 'editor')
     document = note(c, cid)
     url = '/api/notes/' + document['id'] + '/assets'
-    png = b'\x89PNG\r\n\x1a\nimage'
+    png = PNG + b'image'
     assert c.put('/api/storage/editor-limit', json={'percent': 0}).status_code == 200
     c.post(url, files={'file': ('owner.png', png)}).raise_for_status()
     login(c, 'reader')
@@ -713,6 +715,12 @@ def test_category_and_icon_follow_course_access_and_preserve_markdown(env):
     assert c.get('/api/state').json()['notes'][0]['category'] == ''
 
 
+def confirm_note_move(c, route, payload):
+    warning = c.put(route, json=payload)
+    assert warning.status_code == 409 and warning.json()['detail']['code'] == 'NOTE_ACCESS_CHANGE'
+    c.put(route, json={**payload, 'confirmation': warning.json()['detail']['confirmation']}).raise_for_status()
+
+
 def test_move_note_between_courses_preserves_shared_assets_and_versions(env):
     c, settings, _, _ = env
     source = course(c, 'shared', 'Исходная категория')
@@ -721,14 +729,14 @@ def test_move_note_between_courses_preserves_shared_assets_and_versions(env):
     c.post(f'/api/courses/{destination}/folders', json={'name': 'Архив'}).raise_for_status()
     moved = note(c, source)
     route = '/api/notes/' + moved['id']
-    image = b'\x89PNG\r\n\x1a\nshared image'
+    image = PNG + b'shared image'
     old_url = c.post(route + '/assets', files={'file': ('image.png', image)}).raise_for_status().json()['url']
     link = f'![Схема]({old_url})'
     other = note(c, source, link)
     first = c.patch(route, json={'title': 'История', 'markdown': link, 'revision': moved['revision']}).raise_for_status().json()
     latest = c.patch(route, json={'title': 'История', 'markdown': link + '\n\nИзменено.', 'revision': first['revision']}).raise_for_status().json()
 
-    c.put(route + '/category', json={'courseId': destination, 'path': 'Архив', 'existingOnly': True}).raise_for_status()
+    confirm_note_move(c, route + '/category', {'courseId': destination, 'path': 'Архив', 'existingOnly': True})
     result = c.get(route).raise_for_status().json()
     assert result['courseId'] == destination and result['revision'] > latest['revision']
     assert next(n for n in c.get('/api/state').json()['notes'] if n['id'] == moved['id'])['category'] == 'Архив'
@@ -757,7 +765,7 @@ def test_move_to_another_course_requires_rights_on_both_sides(env):
     private = course(c, title='Личная категория редактора')
     assert c.put(f'/api/notes/{owner_note["id"]}/category', json={'courseId': private, 'path': ''}).status_code == 403
     assert c.put(f'/api/notes/{own_note["id"]}/category', json={'courseId': private, 'path': 'Нет такой папки'}).status_code == 404
-    c.put(f'/api/notes/{own_note["id"]}/category', json={'courseId': private, 'path': ''}).raise_for_status()
+    confirm_note_move(c, f'/api/notes/{own_note["id"]}/category', {'courseId': private, 'path': ''})
     login(c)
     assert c.get(f'/api/notes/{own_note["id"]}').status_code == 404
     assert c.put(f'/api/notes/{owner_note["id"]}/category', json={'courseId': private, 'path': ''}).status_code == 404
@@ -773,7 +781,7 @@ def test_move_root_under_another_category_keeps_files_and_queue(env):
     c.put(f'/api/courses/{source}/icon', json={'path': 'Лекции', 'icon': 'book'}).raise_for_status()
     overview = note(c, source)
     note_url = f"/api/notes/{overview['id']}"
-    image = b'\x89PNG\r\n\x1a\nimage in root'
+    image = PNG + b'image in root'
     file_url = c.post(note_url + '/assets', files={'file': ('root.png', image)}).raise_for_status().json()['url']
     markdown = f'![Схема]({file_url})'
     c.patch(note_url, json={'title': 'Обзор', 'markdown': markdown, 'revision': overview['revision']}).raise_for_status()
@@ -809,7 +817,7 @@ def test_move_branch_checks_access_and_shares_one_physical_attachment(env):
     share(c, source, 'editor')
     moved = c.post('/api/notes', json={'courseId': source, 'category': branch + '/Задачи'}).raise_for_status().json()
     route = f"/api/notes/{moved['id']}"
-    image = b'\x89PNG\r\n\x1a\nshared in branch'
+    image = PNG + b'shared in branch'
     old_url = c.post(route + '/assets', files={'file': ('scheme.png', image)}).raise_for_status().json()['url']
     link = f'![Схема]({old_url})'
     stationary = note(c, source, link)
@@ -970,7 +978,7 @@ def test_shared_note_authorship_and_attachment_permissions(env):
     assert c.delete(owner_path).status_code == 403
 
     login(c)
-    image = b'\x89PNG\r\n\x1a\nsynthetic'
+    image = PNG + b'synthetic'
     asset = c.post(own_path + '/assets', files={'file': ('x.png', image, 'image/png')})
     assert asset.status_code == 201, asset.text
     url = asset.json()['url']
@@ -996,7 +1004,7 @@ def test_note_history_restores_attachments_and_retains_recent_versions(env):
     original = note(c, cid)
     path = '/api/notes/' + original['id']
     assert c.get(path + '/revisions').json() == {'revision': 1, 'versions': []}
-    upload = c.post(path + '/assets', files={'file': ('x.png', b'\x89PNG\r\n\x1a\nsynthetic', 'image/png')})
+    upload = c.post(path + '/assets', files={'file': ('x.png', PNG + b'synthetic', 'image/png')})
     upload.raise_for_status()
     asset = upload.json()
     attached = f"![Иллюстрация]({asset['url']})"

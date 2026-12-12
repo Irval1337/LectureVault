@@ -186,3 +186,19 @@ def test_remote_chunks_cache_and_authorization(env, monkeypatch, upstream):
     stopped = process('en')
     assert stopped['errorCode'] == 'STT_FORBIDDEN' and len(seen) == 5
     assert 'transcriptAssetId' not in stopped
+
+
+def test_wav_split_uses_pause_and_preserves_every_sample(monkeypatch):
+    monkeypatch.setattr(transcript, 'STT_CHUNK_SECONDS', 2)
+    rate = transcript.PCM_RATE
+    loud = b'\x00\x40' * rate
+    pcm = loud + loud[:rate] + b'\x00\x00' * (rate // 4) + loud
+    with wave.open(io.BytesIO(wav_bytes(pcm))) as stream:
+        chunks = list(transcript.wav_chunks(stream))
+    assert len(chunks) == 2 and chunks[0][1] < chunks[1][1] == 100
+    parts = []
+    for data, _ in chunks:
+        with wave.open(io.BytesIO(data)) as stream:
+            parts.append(stream.readframes(stream.getnframes()))
+    assert 1.5 * rate < len(parts[0]) // 2 < 1.75 * rate
+    assert b''.join(parts) == pcm

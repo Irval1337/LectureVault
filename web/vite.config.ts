@@ -9,6 +9,9 @@ export default defineConfig({
   preview: { proxy: { '/api': 'http://127.0.0.1:5180' } },
   build: {
     chunkSizeWarningLimit: 650,
+    rolldownOptions: { output: { codeSplitting: { groups: [
+      { name: 'prosemirror', test: /node_modules\/prosemirror-/ },
+    ] } } },
     // The production CSP only allows same-origin fonts.
     assetsInlineLimit: file => /\.(?:woff2?|ttf)$/.test(file) ? false : undefined,
   },

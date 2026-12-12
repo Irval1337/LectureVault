@@ -716,9 +716,25 @@ class NoteSection:
 
     def split(self):
         transcript = split_text(self.transcript)
-        slides = split_text(self.slides, slides=True)
-        middle = (len(self.images) + 1) // 2
-        images = (self.images[:middle], self.images[middle:])
+        labels = list(SLIDE_LABEL.finditer(self.slides))
+        pages = sorted({int(m[1]) for m in labels} | {image.page for image in self.images})
+        if len(pages) >= 2 and labels:
+            # PDF text and vision input may cover different subsets of the pages.
+            boundary = pages[(len(pages) + 1) // 2]
+            blocks = [[], []]
+            for i, label in enumerate(labels):
+                start = label.start() if i else 0
+                end = labels[i + 1].start() if i + 1 < len(labels) else len(self.slides)
+                blocks[int(label[1]) >= boundary].append(self.slides[start:end].strip())
+            slides = ['\n\n'.join(group) for group in blocks]
+            images = [tuple(img for img in self.images if (img.page >= boundary) == side) for side in (False, True)]
+        elif labels and len(self.slides) <= 1200:
+            # Only the transcript needs splitting. Keep a short slide intact.
+            slides, images = (self.slides, ''), (self.images, ())
+        else:
+            slides = split_text(self.slides, slides=True)
+            middle = (len(self.images) + 1) // 2
+            images = (self.images[:middle], self.images[middle:])
         parts = [NoteSection(*part) for part in zip(transcript, slides, images)]
         return [part for part in parts if part.size() or part.images]
 
@@ -736,8 +752,11 @@ def generate_note(body: GenerateInput, snapshot=None):
     previous_outline = []
     length = 0
 
+    # Limit paid retries across all sections, including after a partial success.
+    retries_left = 3
+
     def render(part, is_section=False):
-        nonlocal length
+        nonlocal length, retries_left
         first = not sections
         words = (max(1, round(body.targetWords * (part.size() or len(part.images)) / max(1, source.size() or len(images))))
                  if is_section and body.targetWords else None)
@@ -767,8 +786,9 @@ def generate_note(body: GenerateInput, snapshot=None):
             markdown = call_model(body, config, option, system, prompt, detailed=detailed, images=part.images, timeout=timeout)
         except HTTPException as error:
             code = error.detail.get('code') if isinstance(error.detail, dict) else None
-            if not can_split or (code != 'INPUT_LENGTH' and (code != 'OUTPUT_LENGTH' or not detailed)):
+            if not can_split or code not in ('INPUT_LENGTH', 'OUTPUT_LENGTH') or not retries_left:
                 raise
+            retries_left -= 1
             for child in part.split():
                 render(child, True)
             return
@@ -789,7 +809,7 @@ def generate_note(body: GenerateInput, snapshot=None):
     return {'markdown': '\n\n'.join(sections), 'provider': body.provider, 'model': body.model}
 
 
-def describe_batch(body, config, option, images, deadline):
+def describe_batch(body, config, option, images, deadline, *, allow_split=True):
     labels = [image.page for image in images]
     prompt = json.dumps({'imagePages': labels}, ensure_ascii=False)
     remaining = deadline - time.monotonic()
@@ -804,15 +824,15 @@ def describe_batch(body, config, option, images, deadline):
             raise ValueError()
         return [{'page': page, 'text': descriptions[str(page)].strip()} for page in labels]
     except (ValueError, AttributeError, TypeError):
-        if len(images) == 1:
+        if not allow_split or len(images) == 1:
             fail('SLIDE_DESCRIPTION', 'Модель не описала все переданные изображения.')
     except HTTPException as error:
         code = error.detail.get('code') if isinstance(error.detail, dict) else None
-        if len(images) == 1 or code not in ('INPUT_LENGTH', 'OUTPUT_LENGTH'):
+        if not allow_split or len(images) == 1 or code not in ('INPUT_LENGTH', 'OUTPUT_LENGTH'):
             raise
     middle = len(images) // 2
-    return describe_batch(body, config, option, images[:middle], deadline) + describe_batch(
-        body, config, option, images[middle:], deadline)
+    return describe_batch(body, config, option, images[:middle], deadline, allow_split=False) + describe_batch(
+        body, config, option, images[middle:], deadline, allow_split=False)
 
 
 def describe_slides_with_model(body, snapshot=None):

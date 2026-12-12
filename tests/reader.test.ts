@@ -43,3 +43,22 @@ it('keeps illustration alt text and captions separate from the validated size', 
     ['Узел', 'Подпись', 0.75], ['', undefined, 0.5], ['Оригинал', 'Текст [width=javascript:bad]', undefined],
   ])
 })
+
+it('points every footnote and backlink to an existing id including repeated and Cyrillic references', () => {
+  const {tree, toc} = compileMarkdown('Текст[^1] и ещё[^1], слово[^источник].\n\n[^1]: Примечание\n[^источник]: Книга')
+  const ids = new Set<string>()
+  const targets: string[] = []
+  visit(tree, 'element', (node: Element) => {
+    if (node.properties.id) ids.add(String(node.properties.id))
+    if (node.tagName === 'a') targets.push(String(node.properties.href).slice(1))
+  })
+  expect(targets.length).toBe(6)
+  expect(targets.filter(id => !ids.has(decodeURIComponent(id)))).toEqual([])
+  expect(toc).toEqual([])
+})
+
+it('creates an outline from math source before KaTeX renders its accessible and visual layers', () => {
+  const {tree, toc} = compileMarkdown('## Объём $x^2$')
+  expect(toc.map(entry => entry.text)).toEqual(['Объём x^2'])
+  expect(JSON.stringify(tree)).toContain('"tagName":"math"')
+})

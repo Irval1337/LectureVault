@@ -363,3 +363,52 @@ def test_same_account_api_generations_overlap_with_independent_inputs(monkeypatc
             targetWords=750, slideLimit=3))['markdown']
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(start, ['A','B'])) == ['A','B']
+
+
+def test_split_keeps_page_text_with_images_and_handles_gaps():
+    images = tuple(provider.SlideImage(page=i, jpeg='/9j//9k=') for i in range(1, 5))
+    text = '\n\n'.join(f'[Слайд {i}]\n' + str(i) * size for i, size in enumerate([1500, 100, 100, 1100], 1))
+    for group in (images, images[1::2]):
+        parts = provider.NoteSection('', text, group).split()
+        assert len(parts) == 2 and '\n\n'.join(part.slides for part in parts) == text
+        assert tuple(img for part in parts for img in part.images) == group
+        for part in parts:
+            assert all(f'[Слайд {img.page}]' in part.slides for img in part.images)
+    parts = provider.NoteSection('', '[Слайд 2]\nПодпись', images).split()
+    assert len(parts) == 2 and parts[0].images == images[:2] and parts[1].images == images[2:]
+
+
+def test_malformed_slide_responses_stop_after_one_split(monkeypatch):
+    sizes = []
+
+    def invalid(*args, images, **kwargs):
+        sizes.append(len(images))
+        return 'not JSON'
+
+    monkeypatch.setattr(provider, 'call_model', invalid)
+    images = [provider.SlideImage(page=i, jpeg='/9j//9k=') for i in range(1, 17)]
+    with pytest.raises(HTTPException) as error:
+        provider.describe_batch(None, {}, {}, images, time.monotonic() + 10)
+    assert error.value.detail['code'] == 'SLIDE_DESCRIPTION'
+    assert sizes == [16, 8]
+
+
+@pytest.mark.parametrize('length', ['short', 'medium', 'detailed'])
+@pytest.mark.parametrize('words', [None, 750])
+@pytest.mark.parametrize('code', ['INPUT_LENGTH', 'OUTPUT_LENGTH'])
+def test_all_modes_recover_after_model_limit(monkeypatch, length, words, code):
+    calls = []
+
+    def limited(*args, **kwargs):
+        calls.append(json.loads(args[4])['transcript'])
+        if len(calls) == 1:
+            provider.fail(code, 'Limit')
+        return 'Раздел'
+
+    monkeypatch.setattr(provider, 'generation_context', lambda *_: ({}, {}))
+    monkeypatch.setattr(provider, 'call_model', limited)
+    body = provider.GenerateInput(userId='5a21857e-b777-441a-9999-7c9c5a94d222', provider='openai',
+                                  model='test', effort='medium', title='Лекция', preset='lecture',
+                                  length=length, instructions='', targetWords=words, transcript='a' * 3000)
+    assert provider.generate_note(body)['markdown'] == 'Раздел\n\nРаздел'
+    assert len(calls) == 3 and ''.join(calls[1:]) == calls[0]

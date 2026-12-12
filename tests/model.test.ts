@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { advanceQueue, buildMockMarkdown, initialState, isActive, parseState, TOTAL_DURATION, validateUrl, type AppState, type Job } from '../web/src/data/model'
+import { initialState, isActive, type AppState, type Job } from '../web/src/data/model'
+import { advanceQueue, buildMockMarkdown, parseState, TOTAL_DURATION, validateUrl } from './legacy-model'
 
 const job = (id: string, time = 1000): Job => ({ id, courseId: 'course', title: `Лекция ${id}`, sourceType: 'file', sourceName: 'lecture.mp4', preset: 'lecture', length: 'medium', instructions: '', timestamps: false, status: 'queued', createdAt: time, attempt: 0 })
 const queued = (...jobs: Job[]): AppState => ({ ...initialState(), courses: [{ id: 'course', title: 'Курс', workspace: 'personal', createdAt: 0 }], jobs })
 
-describe('persistent sequential mock queue', () => {
+describe('legacy browser snapshots and sequential mock queue', () => {
   it('runs one job at a time and catches up after a refresh without duplicate notes', () => {
     const started = advanceQueue(queued(job('a'), job('b', 1200)), 1500)
     expect(started.jobs.map(j => j.status)).toEqual(['acquiring', 'queued'])
@@ -47,7 +48,7 @@ describe('persistent sequential mock queue', () => {
   })
 })
 
-describe('local state and URL validation', () => {
+describe('legacy local state and URL validation', () => {
   it('starts empty and rejects malformed persisted state', () => {
     expect(parseState(null)).toEqual(initialState())
     expect(() => parseState('{broken')).toThrow()

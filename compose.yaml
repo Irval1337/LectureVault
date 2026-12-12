@@ -11,6 +11,7 @@ x-environment: &environment
   LV_ENV: ${LV_ENV:-development}
   LV_PUBLIC_URL: ${LV_PUBLIC_URL:-http://localhost:5180}
   LV_VERIFY_EMAIL: "1"
+  LV_BACKUP_MAX_BYTES: ${LV_BACKUP_MAX_BYTES:-17179869184}
   LV_SMTP_HOST: ${LV_SMTP_HOST:-mailpit}
   LV_SMTP_PORT: ${LV_SMTP_PORT:-1025}
   LV_SMTP_TLS: ${LV_SMTP_TLS:-none}

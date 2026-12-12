@@ -10,6 +10,7 @@ import time
 import uuid
 
 from .config import Settings
+from .markdown_assets import references, rewrite
 
 
 log = logging.getLogger(__name__)
@@ -19,15 +20,15 @@ class StorageConnection(sqlite3.Connection):
     pending_file_cleanup = False
 
 
-_ASSET_REFERENCE = re.compile(r'/api/assets/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![0-9a-z-])')
-
-
 def note_asset_ids(markdown):
-    return set(_ASSET_REFERENCE.findall(markdown))
+    return {match['asset'] for match in references(markdown)}
 
 
 def replace_note_asset_ids(markdown, replacements):
-    return _ASSET_REFERENCE.sub(lambda match: '/api/assets/' + replacements.get(match[1], match[1]), markdown)
+    def replace(asset, page):
+        if asset in replacements:
+            return '/api/assets/' + replacements[asset] + (f'/slides/{page}.jpg' if page else '')
+    return rewrite(markdown, replace)
 
 
 def note_asset_reference(db, course_id, asset_id):
@@ -164,6 +165,16 @@ def initialize(settings: Settings):
           created_by TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
           created_at INTEGER NOT NULL, started_at INTEGER, completed_at INTEGER,
           attempt INTEGER NOT NULL DEFAULT 0, note_id TEXT, error TEXT, error_code TEXT);
+        CREATE TABLE IF NOT EXISTS pending_results (
+          job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+          sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          markdown TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS pending_expiry ON pending_results(expires);
+        CREATE TRIGGER IF NOT EXISTS result_removed AFTER DELETE ON pending_results
+        BEGIN
+          UPDATE jobs SET error_code='NOTE_QUOTA',error='Срок хранения временного результата истёк.'
+            WHERE id=OLD.job_id AND error_code='NOTE_QUOTA_RESULT';
+        END;
         CREATE TABLE IF NOT EXISTS assets (
           id TEXT PRIMARY KEY, course_id TEXT REFERENCES courses(id) NOT NULL,
           note_id TEXT, job_id TEXT, name TEXT NOT NULL, mime TEXT NOT NULL,
@@ -271,6 +282,27 @@ def initialize(settings: Settings):
                 db.execute(f'ALTER TABLE sessions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0')
         db.execute('CREATE INDEX IF NOT EXISTS session_user ON sessions(user_id)')
         db.execute('CREATE INDEX IF NOT EXISTS mail_pending ON mail_outbox(sent_at,next_attempt)')
+        db.execute('CREATE INDEX IF NOT EXISTS job_status_course ON jobs(status,course_id)')
+        install_sync_triggers(db)
+
+
+def install_sync_triggers(db):
+    # Writers include the worker and the operator CLI. Invalidate within their transactions.
+    db.execute("""CREATE TABLE IF NOT EXISTS course_sync (
+        course_id TEXT PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+        library TEXT NOT NULL DEFAULT '', queue TEXT NOT NULL DEFAULT '')""")
+    for table in ('notes', 'note_categories', 'category_folders', 'jobs'):
+        column = 'queue' if table == 'jobs' else 'library'
+        for event, refs in [('INSERT', ('NEW',)), ('UPDATE', ('OLD', 'NEW')), ('DELETE', ('OLD',))]:
+            statements = []
+            for ref in refs:
+                course = (f'(SELECT course_id FROM notes WHERE id={ref}.note_id)'
+                          if table == 'note_categories' else f'{ref}.course_id')
+                statements.append(f"""INSERT INTO course_sync(course_id,{column})
+                    SELECT id,hex(randomblob(16)) FROM courses WHERE id={course}
+                    ON CONFLICT(course_id) DO UPDATE SET {column}=excluded.{column};""")
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS sync_{table}_{event} AFTER {event} ON {table}
+                BEGIN {' '.join(statements)} END""")
 
 
 

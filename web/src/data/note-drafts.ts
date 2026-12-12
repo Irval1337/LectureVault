@@ -6,6 +6,12 @@ export type NoteDraft = {
 }
 
 const memoryDrafts = new Map<string, NoteDraft>()
+const erasedUsers = new Set<string>()
+export function erasedUser(userId: string) {
+  if (erasedUsers.has(userId)) return true
+  try { return !!localStorage.getItem('lecturevault.erased.' + userId) }
+  catch { return false }
+}
 export type DraftLocation = 'browser' | 'tab' | 'editor'
 
 export function readNoteDraft(key: string): NoteDraft | undefined {
@@ -20,6 +26,11 @@ export function readNoteDraft(key: string): NoteDraft | undefined {
 
 export function writeNoteDraft(key: string, draft: NoteDraft): DraftLocation {
   try {
+    const user = key.split('.')[2]
+    if (user && erasedUser(user)) {
+      clearNoteDraft(key)
+      return 'editor'
+    }
     localStorage.setItem(key, JSON.stringify(draft))
     memoryDrafts.delete(key)
     return 'browser'
@@ -37,6 +48,7 @@ export function clearNoteDraft(key: string) {
 }
 
 export function clearUserMemoryDrafts(userId: string) {
+  erasedUsers.add(userId)
   for (const key of memoryDrafts.keys()) if (key.startsWith(`lecturevault.note-draft.${userId}.`)) memoryDrafts.delete(key)
 }
 
@@ -53,13 +65,13 @@ export async function removeClosedDraft(key: string, expected: NoteDraft) {
     const current = readNoteDraft(key)
     if (current && (current.revision !== expected.revision || current.updatedAt !== expected.updatedAt ||
         current.title !== expected.title || current.markdown !== expected.markdown)) throw new Error('Копия изменилась. Проверьте её перед удалением.')
-    localStorage.removeItem(key)
+    clearNoteDraft(key)
   })
 }
 export function otherNoteDrafts(prefix: string, ownKey: string) {
   const copies: { key: string; draft: NoteDraft }[] = []
   try {
-    for (const key of Object.keys(localStorage)) {
+    for (const key of new Set([...Object.keys(localStorage), ...memoryDrafts.keys()])) {
       // Older versions used the prefix itself as the only draft slot.
       if (key === ownKey || (key !== prefix && !key.startsWith(prefix + '.'))) continue
       const draft = readNoteDraft(key)

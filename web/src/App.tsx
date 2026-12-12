@@ -1,9 +1,9 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Component, Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Download, FileInput, FileText, FileX, Folder, ListOrdered, LoaderCircle, PanelLeftClose, Plus, Search, Upload, X, XCircle } from 'lucide-react'
 import { Button } from './components/ui/button'
 import { Brand } from './components/brand'
-import { openRowActions } from './components/ui/action-menu'
+import { ActionMenu, openRowActions } from './components/ui/action-menu'
 import { Dialog } from './components/ui/dialog'
 import { TabBar } from './components/ui/tab-bar'
 import { PageHeading } from './components/ui/page-heading'
@@ -15,6 +15,8 @@ import { ApiError } from './data/api'
 import { TranscriptionNotice } from './components/transcription-notice'
 import { videoFileError } from './lib/video-file'
 import { CreateNotePage, type GenerationDraft } from './components/create-note'
+import { folderIndex, groupNotes } from './data/library-index'
+import { editorPath, notePath, noteRoute } from './lib/routes'
 import { CourseIcon, IconPicker, DirectoryRow, CategoryMenu, type CategoryAction, NoteActions, NoteBranches, CategoryOptions, childFolders, folderLink } from './components/organization'
 import { CategoryDropArea, CategoryExplorer, NoteMoveProvider } from './components/note-move'
 import { CourseMembers } from './components/course-members'
@@ -31,6 +33,18 @@ import { QuartzArticle, QuartzToc } from './components/reader'
 
 import type { TocEntry } from './quartz/reader'
 
+class RouteBoundary extends Component<{ children: ReactNode }, {failed:boolean}> {
+  state = {failed:false}
+  static getDerivedStateFromError() { return {failed:true} }
+  render() {
+    if (!this.state.failed) return this.props.children
+    return <section className="quiet-empty" role="alert"><h1>Не удалось загрузить страницу</h1>
+      <p>Проверьте соединение и обновите приложение. Сохранённые в браузере черновики останутся на этом устройстве.</p>
+      <div className="page-actions"><Button onClick={() => window.location.reload()}>Повторить загрузку</Button>
+      <Link to="/">В библиотеку</Link></div></section>
+  }
+}
+
 const emptyOutline: TocEntry[] = []
 
 export default function App() {
@@ -45,12 +59,25 @@ export default function App() {
   const [newIntent, setNewIntent] = useState<'manual' | 'generate'>('generate')
   const [newError, setNewError] = useState('')
   const [creating, setCreating] = useState(false)
-  const [imported, setImported] = useState(false)
-  const location = useLocation()
+  const [imported, setImported] = useState<number>()
+  const route = useLocation()
+  const location = { ...route, pathname: route.pathname.replace(/\/+$/, '') || '/' }
   const navigate = useNavigate()
   const basePath = ''
   const state = savedState
-  const [search, setSearch] = useState('')
+  const [rawSearch, setSearch] = useState('')
+  const search = rawSearch.trim()
+  useEffect(() => {
+    if (!search) return
+    const reset = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role=dialog],details[open]')) setSearch('')
+    }
+    window.addEventListener('keydown', reset)
+    return () => window.removeEventListener('keydown', reset)
+  }, [search])
+  const [collapsedHits, setCollapsedHits] = useState<string[]>([])
+  useEffect(() => { setCollapsedHits([]) }, [search])
+  const grouped = useMemo(() => groupNotes(state.notes), [state.notes])
   const [courseDialog, setCourseDialog] = useState(false)
   const [createAndStart, setCreateAndStart] = useState(false)
   const [mobileNav, setMobileNav] = useState(false)
@@ -62,8 +89,8 @@ export default function App() {
   const [categoryChange, setCategoryChange] = useState<{root: Course; path: string; action: CategoryAction} | null>(null)
   const [categoryBusy, setCategoryBusy] = useState(false)
   const [courseError, setCourseError] = useState('')
-  const activeNote = state.notes.find(n => location.pathname === `${basePath}/notes/${n.id}` || location.pathname === `${basePath}/notes/${n.id}/edit`)
-  const isEditing = location.pathname.endsWith('/edit')
+  const {id: routeNoteId, editing: isEditing} = noteRoute(location.pathname)
+  const activeNote = state.notes.find(n => n.id === routeNoteId)
   const activeCourse = state.courses.find(c => location.pathname === `${basePath}/courses/${c.id}` || c.id === activeNote?.courseId)
   const activePath = activeNote?.category ?? new URLSearchParams(location.search).get('folder') ?? ''
   const isNew = location.pathname === '/new'
@@ -92,8 +119,8 @@ export default function App() {
     return () => { window.clearInterval(timer); window.removeEventListener('focus', tick) }
   }, [activeJobs.length])
   useLayoutEffect(() => {
-    if (!/^\/notes\/[^/]+$/.test(location.pathname)) window.scrollTo({ top: 0, behavior: 'instant' })
-  }, [location.pathname])
+    if (!routeNoteId || isEditing) window.scrollTo({ top: 0, behavior: 'instant' })
+  }, [location.pathname, routeNoteId, isEditing])
   useLayoutEffect(() => {
     const previous = window.history.scrollRestoration
     window.history.scrollRestoration = 'manual'
@@ -133,7 +160,7 @@ export default function App() {
   }
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !document.querySelector('[role="dialog"]:not(.mobile-sidebar-dialog)')) { event.preventDefault(); focusSearch() }
+      if ((event.ctrlKey || event.metaKey) && (event.key.toLowerCase() === 'k' || event.code === 'KeyK') && !event.altKey && !event.shiftKey && !event.isComposing && !document.querySelector('[role="dialog"]:not(.mobile-sidebar-dialog)')) { event.preventDefault(); focusSearch() }
     }
     window.addEventListener('keydown', key)
     return () => { window.removeEventListener('keydown', key); window.clearTimeout(searchTimer.current) }
@@ -171,7 +198,10 @@ export default function App() {
     setMobileNav(false)
     navigate(course ? '/import?' + new URLSearchParams({ course, folder: folders.join('/') }) : '/import')
   }
-  function toggleCourse(id: string) { library.toggleCourse(id) }
+  function toggleCourse(id: string) {
+    if (!search) library.toggleCourse(id)
+    else setCollapsedHits(ids => ids.includes(id) ? ids.filter(item => item !== id) : [...ids,id])
+  }
   useLayoutEffect(() => initializeTheme(state.readerTheme), [])
   async function submitCourse(event: FormEvent) {
     event.preventDefault()
@@ -234,19 +264,28 @@ export default function App() {
     finally { setCategoryBusy(false) }
   }
 
+  const visibleCourses = useMemo(() => {
+    const query = search.toLocaleLowerCase()
+    return courses.flatMap(course => {
+      const match = !query || course.title.toLocaleLowerCase().includes(query)
+      const all = grouped.get(course.id) ?? []
+      const notes = match ? all : all.filter(n => [n.title,n.category].join(' ').toLocaleLowerCase().includes(query))
+      if (!match && !notes.length && !course.folders?.some(path => path.toLocaleLowerCase().includes(query))) return []
+      return [{course,index:folderIndex(course,notes,search)}]
+    })
+  }, [courses, grouped, search])
   const sidebar = <>
     <div className="navigator-heading"><Link className="brand" to={basePath || '/'} aria-label="LectureVault — главная" onClick={() => setSearch('')}><Brand/></Link><button className="icon-action close-explorer" aria-label="Скрыть проводник" title="Скрыть проводник" aria-controls="course-navigator" aria-expanded="true" onClick={() => toggleNavigator(true)}><PanelLeftClose size={16}/></button></div>
     <nav className="main-nav library-nav" aria-label="Разделы библиотеки"><NavLink to={basePath || '/'} end><BookOpen size={16} />Библиотека</NavLink>{<button className="mobile-new" onClick={() => startNew()}><Plus size={16} />Добавить заметку</button>}{<NavLink to="/queue"><ListOrdered size={16} />Очередь заданий{activeJobs.length > 0 && <span className="nav-count">{activeJobs.length}</span>}</NavLink>}</nav>
-    <label className="search-box"><Search size={15} /><input aria-label="Поиск по библиотеке" placeholder="Найти категорию или заметку" value={search} onChange={e => { setSearch(e.target.value); if (location.pathname !== (basePath || '/')) { navigate(basePath || '/') } }} />{search && <button className="clear-search" aria-label="Очистить поиск" onClick={() => setSearch('')}><X size={14} /></button>}</label>
+    <label className="search-box"><Search size={15} /><input aria-label="Поиск по библиотеке" placeholder="Найти категорию или заметку" value={rawSearch} onChange={e => { setSearch(e.target.value); if (location.pathname !== (basePath || '/')) { navigate(basePath || '/') } }} />{search && <button className="clear-search" aria-label="Очистить поиск" onClick={() => setSearch('')}><X size={14} /></button>}</label>
     <div className="explorer-header"><span>Категории</span>{<button className="icon-action" aria-label="Создать категорию" title="Создать категорию" onClick={() => openCourseDialog()}><Plus size={16} /></button>}</div>
     <CategoryExplorer>
-      {courses.filter(c => !search || c.title.toLowerCase().includes(search.toLowerCase()) || c.folders?.some(p => p.toLowerCase().includes(search.toLowerCase())) || state.notes.some(n => n.courseId === c.id && `${n.title} ${n.category || ''}`.toLowerCase().includes(search.toLowerCase()))).map(course => {
-        const expanded = state.expandedCourses.includes(course.id) || Boolean(search)
-        const notes = state.notes.filter(n => n.courseId === course.id && (!search || `${n.title} ${n.category || ''}`.toLowerCase().includes(search.toLowerCase()) || course.title.toLowerCase().includes(search.toLowerCase())))
-        return <div className="course-tree" key={course.id}><CategoryDropArea course={course} onExpand={() => { if (!expanded) toggleCourse(course.id) }} onContextMenu={event => { event.preventDefault(); openRowActions(event.currentTarget, {x:event.clientX, y:event.clientY}) }} onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); openRowActions(event.currentTarget) } }} className={`course-tree-row ${activeCourse?.id === course.id && !activeNote && !activePath ? 'is-current' : ''}`}><button className="tree-toggle" aria-label={`${expanded ? 'Свернуть' : 'Развернуть'} категорию ${course.title}`} aria-expanded={expanded} onClick={() => toggleCourse(course.id)}>{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button><Link draggable={false} to={`${basePath}/courses/${course.id}`} className="course-tree-link" title={course.title}><CourseIcon course={course} open={expanded}/><span>{course.title}</span></Link><CategoryMenu course={course} manage={manageCategory} label={`Действия: ${course.title}`}><Button size="sm" variant="ghost" onClick={() => { setMobileNav(false); navigate(`/courses/${course.id}`) }}>Открыть категорию</Button>{course.role !== 'viewer' && <Button size="sm" variant="ghost" onClick={() => startNew(course.id,'')}>Добавить заметку</Button>}{course.role !== 'viewer' && <Button size="sm" variant="ghost" onClick={() => addFolder(course,'')}>Создать подкатегорию</Button>}</CategoryMenu></CategoryDropArea>{expanded && <div className="tree-children"><NoteBranches notes={notes} course={course} search={search} selected={activeCourse?.id === course.id ? activePath : ''} manage={manageCategory} addFolder={addFolder} startNew={startNew}/></div>}</div>
+      {visibleCourses.map(({ course, index }) => {
+        const expanded = search ? !collapsedHits.includes(course.id) : state.expandedCourses.includes(course.id)
+        return <div className="course-tree" key={course.id}><CategoryDropArea course={course} onExpand={() => { if (!expanded) toggleCourse(course.id) }} onContextMenu={event => { event.preventDefault(); openRowActions(event.currentTarget, {x:event.clientX, y:event.clientY}) }} onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); openRowActions(event.currentTarget) } }} className={`course-tree-row ${activeCourse?.id === course.id && !activeNote && !activePath ? 'is-current' : ''}`}><button className="tree-toggle" aria-label={`${expanded ? 'Свернуть' : 'Развернуть'} категорию ${course.title}`} aria-expanded={expanded} onClick={() => toggleCourse(course.id)}>{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button><Link draggable={false} to={`${basePath}/courses/${course.id}`} className="course-tree-link" title={course.title}><CourseIcon course={course} open={expanded}/><span>{course.title}</span></Link><CategoryMenu course={course} manage={manageCategory} label={`Действия: ${course.title}`}><Button size="sm" variant="ghost" onClick={() => { setMobileNav(false); navigate(`/courses/${course.id}`) }}>Открыть категорию</Button>{course.role !== 'viewer' && <Button size="sm" variant="ghost" onClick={() => startNew(course.id,'')}>Добавить заметку</Button>}{course.role !== 'viewer' && <Button size="sm" variant="ghost" onClick={() => addFolder(course,'')}>Создать подкатегорию</Button>}</CategoryMenu></CategoryDropArea>{expanded && <div className="tree-children"><NoteBranches index={index} course={course} search={search} selected={activeCourse?.id === course.id ? activePath : ''} manage={manageCategory} addFolder={addFolder} startNew={startNew}/></div>}</div>
       })}
     </CategoryExplorer>
-    <div className="sidebar-bottom">{<><div className="account-tools"><ProviderConnections account /><ThemeButton /></div>{library.hasLegacy() && !imported && <button className="help-link" onClick={() => { void library.importLocal().then(() => setImported(true)).catch(library.reportError) }}>Импортировать локальные категории и заметки</button>}{imported && <p className="field-hint" role="status">Импортировано. Исходная копия в браузере сохранена.</p>}</>}</div>
+    <div className="sidebar-bottom">{<><div className="account-tools"><ProviderConnections account /><ThemeButton /></div>{library.hasLegacy() && imported === undefined && <button className="help-link" onClick={() => { void library.importLocal().then(setImported).catch(library.reportError) }}>Импортировать локальные категории и заметки</button>}{imported !== undefined && <p className="field-hint" role="status">Добавлено заметок — {imported}. Исходная копия в браузере сохранена.</p>}</>}</div>
   </>
 
   return <NoteMoveProvider courses={courses}>
@@ -255,23 +294,23 @@ export default function App() {
       <ActivityRail basePath={basePath} queueCount={activeJobs.length} section={isNew || isImport ? 'create' : isQueue ? 'queue' : isSettings ? 'settings' : 'library'} onCreate={() => startNew()} onSearch={focusSearch} onExpand={() => toggleNavigator(false)} />
       <aside id="course-navigator" className="sidebar left desktop-sidebar">{sidebar}</aside>
       <main className={`center main-content ${activeNote ? 'reader-page' : activeCourse ? 'category-page' : 'section-page'}`} id="main-content">
-        <WorkspaceHeader label={activeNote ? `${activeNote.title}.md` : isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека'} mode={activeNote ? isEditing ? 'Редактирование' : 'Чтение' : ''} onOpenNavigation={() => setMobileNav(true)} breadcrumbs={isQueue || isSettings ? <span className="global-location">LectureVault</span> : <><Link to={basePath || '/'}>Библиотека</Link>{activeCourse && <><ChevronRight size={12} />{activeNote || activePath ? <Link to={folderLink(activeCourse.id)}>{activeCourse.title}</Link> : <span aria-current="page" title={activeCourse.title}>{activeCourse.title}</span>}
+        <WorkspaceHeader label={activeNote ? `${activeNote.title}.md` : isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека'} mode={activeNote ? isEditing ? 'Редактирование' : 'Чтение' : ''} onOpenNavigation={() => setMobileNav(true)} breadcrumbs={activeCourse && activePath && (activeNote || activePath.includes('/')) ? <PathMenu course={activeCourse} path={activePath} reading={!!activeNote}/> : isQueue || isSettings ? <span className="global-location">LectureVault</span> : <><Link to={basePath || '/'}>Библиотека</Link>{activeCourse && <><ChevronRight size={12} />{activeNote || activePath ? <Link to={folderLink(activeCourse.id)}>{activeCourse.title}</Link> : <span aria-current="page" title={activeCourse.title}>{activeCourse.title}</span>}
           {activePath.split('/').filter(Boolean).map((name,i,parts) => <Fragment key={i}><ChevronRight size={12}/>{!activeNote && i === parts.length - 1 ? <span aria-current="page" title={name}>{name}</span> : <Link title={name} to={folderLink(activeCourse.id,parts.slice(0,i+1).join('/'))}>{name}</Link>}</Fragment>)}</>}{!activeCourse && (isNew || isImport || isQueue || isSettings) && <><ChevronRight size={12} /><span>{isNew ? 'Новый конспект' : isImport ? 'Импорт Markdown' : isSettings ? 'Настройки' : 'Очередь заданий'}</span></>}</>} actions={activeNote?.contentLoaded && !isEditing ? <ReaderActions note={activeNote} contextAvailable={hasReaderContext} onEdit={activeCourse?.role === 'owner' || activeCourse?.role === 'editor' ? () => navigate(`/notes/${activeNote.id}/edit`) : undefined} onDelete={canDeleteNote(activeCourse, activeNote, session.user?.id) ? () => { if (window.confirm('Удалить эту заметку? Это действие нельзя отменить.')) void library.deleteNote(activeNote.id).then(() => navigate(folderLink(activeNote.courseId, activeNote.category))).catch(library.reportError) } : undefined} contextOpen={contextOpen} onToggleContext={() => setContextOpen(!contextOpen)} /> : undefined} />
         {syncError && <div className="storage-error" role="alert">{syncError} <button type="button" className="inline-action" onClick={() => void library.tick()}>Обновить список</button></div>}
         {actionError && <div className="storage-error" role="alert">{actionError} <button type="button" className="inline-action" onClick={library.dismissError}>Закрыть сообщение</button></div>}
         <div className="content-body">
-          <Routes>
+          <RouteBoundary key={location.pathname}><Routes>
             <Route path="/invite" element={<Invitation />} />
-            <Route path="/" element={<LibraryPage manage={manageCategory} addFolder={addFolder} state={state} courses={courses} search={search} createCourse={() => openCourseDialog()} startNew={startNew} />} />
+            <Route path="/" element={<LibraryPage clearSearch={() => {setSearch(''); focusSearch()}} manage={manageCategory} addFolder={addFolder} state={state} courses={courses} search={search} createCourse={() => openCourseDialog()} startNew={startNew} />} />
             <Route path="/courses/:id" element={<CoursePage manage={manageCategory} state={state} startNew={startNew} addFolder={addFolder} />} />
-            <Route path="/new" element={<CreateNotePage draftRef={generationDraft} notifyUpload={setUploadNotice} state={state} createCourse={() => { setNewIntent('generate'); openCourseDialog(true) }} />} />
+            <Route path="/new" element={<CreateNotePage key={new URLSearchParams(location.search).get('fromJob') ?? 'new'} draftRef={generationDraft} notifyUpload={setUploadNotice} state={state} createCourse={() => { setNewIntent('generate'); openCourseDialog(true) }} />} />
             <Route path="/import" element={<Suspense fallback={<p role="status">Открываем импорт…</p>}><MarkdownImportPage state={state}/></Suspense>} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/queue" element={<QueuePage state={state} startNew={() => navigate('/new')} />} />
-            <Route path="/notes/:id/edit" element={<NoteRoute note={activeNote} editing>{activeNote && (activeCourse ? <Suspense fallback={<p role="status">Открываем редактор…</p>}><NoteEditor key={activeNote.id} note={activeNote} canEdit={activeCourse.role === 'owner' || activeCourse.role === 'editor'} ownsCourse={activeCourse.role === 'owner'} /></Suspense> : <p role="status">Ожидаем сведения о правах на редактирование категории.</p>)}</NoteRoute>} />
-            <Route path="/notes/:id" element={<NoteRoute note={activeNote}>{activeNote && <ReaderPage note={activeNote} state={state} entries={entries} onOutline={updateOutline} />}</NoteRoute>} />
+            <Route path={editorPath} element={<NoteRoute note={activeNote} editing>{activeNote && (activeCourse ? <Suspense fallback={<p role="status">Открываем редактор…</p>}><NoteEditor key={activeNote.id} note={activeNote} canEdit={activeCourse.role === 'owner' || activeCourse.role === 'editor'} ownsCourse={activeCourse.role === 'owner'} /></Suspense> : <p role="status">Ожидаем сведения о правах на редактирование категории.</p>)}</NoteRoute>} />
+            <Route path={notePath} element={<NoteRoute note={activeNote}>{activeNote && <ReaderPage note={activeNote} state={state} entries={entries} onOutline={updateOutline} />}</NoteRoute>} />
             <Route path="*" element={<NotFound />} />
-          </Routes>
+          </Routes></RouteBoundary>
         </div>
       </main>
       {hasContext && <aside className="sidebar right context-sidebar"><ReaderInspector key={activeNote.id} entries={entries} source={hasSource ? <SourceDetails note={activeNote} state={state} /> : null} /></aside>}
@@ -314,20 +353,37 @@ export default function App() {
   </NoteMoveProvider>
 }
 
-function LibraryPage({ state, courses, search, createCourse, startNew, addFolder, manage, basePath = '' }: { state: AppState; courses: Course[]; search: string; createCourse: () => void; startNew: (id?: string, path?: string) => void; addFolder: (root: Course,path: string) => void; manage: (root: Course,path: string,action: CategoryAction) => void; basePath?: string }) {
+function PathMenu({course, path, reading}: {course: Course; path: string; reading: boolean}) {
+  const parts = path.split('/')
+  const last = parts.at(-1)!
+  return <div className="compact-path">
+    <ActionMenu label="Полный путь к категории" className="path-menu" trigger={<Folder size={16}/>}>
+      <Link to="/">Библиотека</Link>
+      <Link to={folderLink(course.id)}>{course.title}</Link>
+      {parts.map((name,i) => <Link key={i} to={folderLink(course.id,parts.slice(0,i+1).join('/'))}>{name}</Link>)}
+    </ActionMenu>
+    <ChevronRight size={12}/>
+    {reading ? <Link title={last} to={folderLink(course.id,path)}>{last}</Link> : <span aria-current="page" title={last}>{last}</span>}
+  </div>
+}
+
+function LibraryPage({ state, courses, search, clearSearch, createCourse, startNew, addFolder, manage, basePath = '' }: { state: AppState; courses: Course[]; search: string; clearSearch: () => void; createCourse: () => void; startNew: (id?: string, path?: string) => void; addFolder: (root: Course,path: string) => void; manage: (root: Course,path: string,action: CategoryAction) => void; basePath?: string }) {
   const [params] = useSearchParams()
   const allNotes = params.get('view') === 'recent'
   const notes = state.notes
+  const recent = useMemo(() => [...notes].sort((a,b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt)), [notes])
+  const byCategory = useMemo(() => groupNotes(notes), [notes])
+  const courseNames = useMemo(() => new Map(courses.map(c => [c.id, c.title])), [courses])
   const categoryCount = courses.reduce((count, root) => count + 1 + (root.folders?.length ?? 0), 0)
   if (search) {
     const query = search.toLocaleLowerCase()
     const categories = courses.flatMap(root => ['', ...(root.folders ?? [])]
       .filter(path => (path || root.title).toLocaleLowerCase().includes(query))
       .map(path => ({ root, path })))
-    const hits = notes.filter(note => [note.title, note.category, courses.find(root => root.id === note.courseId)?.title]
+    const hits = notes.filter(note => [note.title, note.category, courseNames.get(note.courseId)]
       .join(' ').toLocaleLowerCase().includes(query))
     return <div className="library-sheet">
-      <PageHeading title="Результаты поиска" description={`«${search}»`}/>
+      <PageHeading action={<Button variant="outline" size="sm" onClick={clearSearch}>Сбросить поиск</Button>} title="Результаты поиска" description={`«${search}»`}/>
       <div className="library-index">
         {categories.length > 0 && <section><div className="section-heading"><h2>Категории</h2></div>
           {categories.map(({root, path}) => <CategoryDropArea asChild course={root} path={path} key={root.id + '/' + path}><Link className="category-result" to={folderLink(root.id,path)}>
@@ -340,7 +396,6 @@ function LibraryPage({ state, courses, search, createCourse, startNew, addFolder
       </div>
     </div>
   }
-  const recent = [...notes].sort((a,b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt))
   if (allNotes) return <div className="library-sheet">
     <Link className="library-back" to={basePath || '/'}><ArrowLeft size={15}/>Библиотека</Link>
     <PageHeading title="Все заметки"/>
@@ -352,7 +407,7 @@ function LibraryPage({ state, courses, search, createCourse, startNew, addFolder
       <section className="library-courses" aria-labelledby="catalog-heading">
         <div className="section-heading"><h2 id="catalog-heading">Категории</h2></div>
         <div className="course-list">{courses.map(root => {
-          const materials = notes.filter(n => n.courseId === root.id)
+          const materials = byCategory.get(root.id) ?? []
           const children = childFolders(root, '')
           return <DirectoryRow key={root.id} course={root} count={materials.length} manage={manage} addFolder={addFolder} startNew={startNew}>
             {children.length > 0 && <div className="directory-children">{children.slice(0,3).map(path =>
@@ -371,21 +426,31 @@ function LibraryPage({ state, courses, search, createCourse, startNew, addFolder
 }
 
 function NoteTable({ notes, courses, course, basePath = '' }: { notes: Note[]; courses?: Course[]; course?: Course; basePath?: string }) {
-  return <div className={`note-list ${courses ? '' : 'without-course'}`} role="table" aria-label="Конспекты">
+  const [limit, setLimit] = useState(60)
+  const parents = useMemo(() => new Map(courses?.map(c => [c.id,c])), [courses])
+  return <><div className={`note-list ${courses ? '' : 'without-course'}`} role="table" aria-label="Конспекты">
     <div className="note-table-head" role="row"><span role="columnheader">Название</span>{courses && <span role="columnheader">Категория</span>}<span role="columnheader">Изменено</span><span className="sr-only" role="columnheader">Действия</span></div>
-    {notes.map(note => {
-      const parent = course ?? courses?.find(item => item.id === note.courseId)
+    {notes.slice(0,limit).map(note => {
+      const parent = course ?? parents.get(note.courseId)
       if (!parent) return null
       const changed = note.updatedAt ?? note.createdAt
       return <NoteActions key={note.id} tableRow note={note} course={parent}>
-        <span role="cell"><Link draggable={false} className="note-name" aria-label={note.title} to={`${basePath}/notes/${note.id}`}>
-          <FileText size={16}/><span><strong title={note.title}>{note.title}</strong>{courses && note.category && <small>{note.category.split('/').join(' / ')}</small>}</span>
-        </Link></span>
+        <span role="cell"><Link draggable={false} className="note-name" aria-describedby={courses ? 'location-'+note.id : undefined} to={`${basePath}/notes/${note.id}`}>
+          <FileText size={16}/><span><strong title={note.title}>{note.title}</strong></span>
+        </Link>
+        {courses && <small className="note-path" title={[parent.title, note.category].filter(Boolean).join(' / ')} id={'location-'+note.id}>
+          <span className="note-root">{parent.title}{note.category ? ' / ' : ''}</span>{note.category && <>
+            <span className="note-full-path">{note.category.split('/').join(' / ')}</span>
+            <span className="note-short-path">{note.category.includes('/') ? '… / ' : ''}{note.category.split('/').at(-1)}</span>
+          </>}
+        </small>}</span>
         {courses && <span className="note-course" role="cell">{parent.title}</span>}
-        <time role="cell" dateTime={new Date(changed).toISOString()}>{formatDate(changed)}</time>
+        <time role="cell" title={new Date(changed).toLocaleString('ru-RU')} dateTime={new Date(changed).toISOString()}>{formatDate(changed)}</time>
       </NoteActions>
     })}
   </div>
+    {notes.length > limit && <Button variant="ghost" onClick={() => setLimit(size => size+60)}>Показать ещё заметки</Button>}
+  </>
 }
 
 function CoursePage({ state, startNew, addFolder, manage }: {
@@ -396,9 +461,10 @@ function CoursePage({ state, startNew, addFolder, manage }: {
   const syncError = useLibrarySyncError()
   const course = state.courses.find(c => c.id === id)
   const path = params.get('folder') || ''
-  if (!course || (path && !course.folders?.includes(path))) return syncError ? <p role="status">Сведения о категории обновятся при подключении к серверу.</p> : <NotFound/>
-  const folders = childFolders(course, path)
-  const notes = state.notes.filter(n => n.courseId === id && (n.category || '') === path)
+  const index = useMemo(() => course && folderIndex(course, state.notes.filter(n => n.courseId === course.id)), [course, state.notes])
+  if (!course || !index || (path && !course.folders?.includes(path))) return syncError ? <p role="status">Сведения о категории обновятся при подключении к серверу.</p> : <NotFound/>
+  const folders = index.children.get(path) ?? []
+  const notes = index.leaves.get(path) ?? []
   const pending = state.jobs.filter(j => j.courseId === id && (j.category || '') === path && (isQueued(j) || isActive(j)))
   const writable = course.role !== 'viewer'
   const title = path.split('/').at(-1) || course.title
@@ -420,7 +486,7 @@ function CoursePage({ state, startNew, addFolder, manage }: {
     <div className="library-index">
       {folders.length > 0 && <section><div className="section-heading"><h2>Подкатегории</h2></div>
         {folders.map(child => <DirectoryRow key={child} course={course} path={child} startNew={startNew} addFolder={addFolder} manage={manage}
-          count={state.notes.filter(n => n.courseId === id && (n.category === child || n.category?.startsWith(child + '/'))).length}/>)}
+          count={index.counts.get(child) ?? 0}/>)}
       </section>}
       {notes.length > 0 && <section><div className="section-heading"><h2>Заметки</h2></div><NoteTable course={course} notes={notes.slice().reverse()}/></section>}
       {!folders.length && !notes.length && <p className="category-empty">Категория пока пуста.</p>}
@@ -437,29 +503,44 @@ type QueueFilter = 'all' | 'active' | 'ready'
 function queueView(all: Job[], params: URLSearchParams) {
   const raw = params.get('filter')
   const filter: QueueFilter = raw === 'active' || raw === 'ready' ? raw : 'all'
-  const jobs = all.filter(j => filter === 'all' || (filter === 'ready' ? j.status === 'ready' && !!j.noteId : isQueued(j) || isActive(j))).slice().reverse()
+  const counts = { all: all.length, ready: 0, active: 0 }
+  const jobs = all.filter(job => {
+    const active = isQueued(job) || isActive(job)
+    const ready = job.status === 'ready' && !!job.noteId
+    if (ready) counts.ready++
+    if (active) counts.active++
+    return filter === 'all' || (filter === 'ready' ? ready : active)
+  }).reverse()
   const selectedJob = jobs.find(j => j.id === params.get('job')) ?? jobs.find(isActive) ?? jobs[0]
-  return { filter, jobs, selectedJob }
+  return { filter, jobs, selectedJob, counts }
 }
 
 function QueuePage({ state, startNew }: { state: AppState; startNew: () => void }) {
   const [params, setParams] = useSearchParams()
+  const [limit,setLimit] = useState(40)
   const [overrides, setOverrides] = useState<Record<string, boolean>>({})
   const session = useSession()
-  const { filter, jobs, selectedJob } = queueView(state.jobs, params)
-  const setFilter = (value: QueueFilter) => setParams(value === 'all' ? {} : { filter: value })
+  const { filter, jobs, selectedJob, counts } = useMemo(() => queueView(state.jobs, params), [state.jobs, params])
+  const setFilter = (value: QueueFilter) => { setLimit(40); setParams(value === 'all' ? {} : { filter: value }) }
+  const visible = jobs.slice(0, limit)
+  if (selectedJob && !visible.includes(selectedJob)) visible.push(selectedJob)
+  const courseById = useMemo(() => new Map(state.courses.map(course => [course.id, course])), [state.courses])
+  const noteIds = useMemo(() => new Set(state.notes.map(n => n.id)), [state.notes])
   return <><PageHeading title="Очередь заданий" action={<Button asChild variant="ghost" size="sm"><Link to="/settings#storage">Хранилище</Link></Button>} />
     <div className="queue-toolbar"><TabBar label="Фильтр заданий" panelId="queue-results" className="queue-tabs" value={filter} onValueChange={setFilter}
-      items={(['all', 'active', 'ready'] as const).map(value => ({value, label: <>{{all:'Все',active:'В работе',ready:'Готовые'}[value]}<span>{queueView(state.jobs, new URLSearchParams({filter:value})).jobs.length}</span></>}))}/></div>
+      items={(['all', 'active', 'ready'] as const).map(value => ({value, label: <>{{all:'Все',active:'В работе',ready:'Готовые'}[value]}<span>{counts[value]}</span></>}))}/></div>
     <div id="queue-results" role="tabpanel" aria-labelledby={`queue-results-${filter}-tab`}>
       {!jobs.length && <div className="quiet-empty"><h2>{state.jobs.length ? 'Заданий с этим статусом пока нет' : 'Очередь пуста'}</h2><Button variant="outline" onClick={startNew}>Новый конспект<Plus size={16}/></Button></div>}
-      <div className="job-list">{jobs.map(job => {
+      <div className="job-list">{visible.map(job => {
         const expanded = overrides[job.id] ?? (isActive(job) || job.id === selectedJob?.id)
         const toggle = () => setOverrides(current => ({...current, [job.id]: !expanded}))
         const ownsJob = job.createdBy === session.user?.id
-        const canWrite = state.courses.some(course => course.id === job.courseId && course.role !== 'viewer')
-        const canRetry = job.status === 'failed' && (job.canRetry || job.retryNeedsVideo) && ownsJob && canWrite
-        const canReuse = canWrite && !job.noteId && job.transcriptAssetId && !isActive(job) && !isQueued(job) && !canRetry
+        const root = courseById.get(job.courseId)
+        const canWrite = root && root.role !== 'viewer'
+        const pending = job.errorCode === 'NOTE_QUOTA_RESULT'
+        const canRetry = !pending && job.status === 'failed' && (job.canRetry || job.retryNeedsVideo) && ownsJob && canWrite
+          && !['API_CHANGED','INVALID_MODEL'].includes(job.errorCode ?? '')
+        const canReuse = canWrite && job.transcriptAssetId && !isActive(job) && !isQueued(job)
         const blockingCliJob = job.status === 'waiting_generation' && state.jobs.find(other =>
           other.id !== job.id && other.createdBy === job.createdBy && other.mode === 'real'
           && (other.status === 'preparing' || other.status === 'generating')
@@ -467,21 +548,26 @@ function QueuePage({ state, startNew }: { state: AppState; startNew: () => void 
         return <Fragment key={job.id}><div className={`job-item ${expanded ? 'selected' : ''}`}>
           <div className="job-content">
             <button className="job-title" aria-expanded={expanded} aria-controls={'stages-' + job.id} onClick={toggle}><ChevronRight size={15}/>{job.title}</button>
-            <p>{[state.courses.find(c => c.id === job.courseId)?.title, job.category?.split('/').join(' › '), job.mode === 'real' ? [PROVIDER_NAMES[job.provider ?? 'codex'],job.model].filter(Boolean).join(' · ') : 'Демо'].filter(Boolean).join(' · ')}</p>
+            <p>{[root?.title, job.category?.split('/').join(' › '), job.mode === 'real' ? [PROVIDER_NAMES[job.provider ?? 'codex'],job.model].filter(Boolean).join(' · ') : 'Демо'].filter(Boolean).join(' · ')}</p>
             <Status job={job}/>{job.error && <p className="job-error">{job.error}</p>}
             {blockingCliJob && <p>{PROVIDER_NAMES[blockingCliJob.provider ?? 'codex']} занят другим заданием этого аккаунта.</p>}
           </div>
           <div className="job-actions">
-            {job.status === 'ready' && job.noteId && state.notes.some(n => n.id === job.noteId) && <Button asChild size="sm" variant="outline"><Link to={`/notes/${job.noteId}`}>Открыть<ArrowRight size={14}/></Link></Button>}
+            {job.status === 'ready' && job.noteId && noteIds.has(job.noteId) && <Button asChild size="sm" variant="outline"><Link to={`/notes/${job.noteId}`}>Открыть<ArrowRight size={14}/></Link></Button>}
             {isQueued(job) && ownsJob && <Button size="sm" variant="ghost" onClick={() => void library.cancel(job.id).catch(library.reportError)}>Отменить</Button>}
+            {pending && ownsJob && canWrite && <>
+              <Button asChild size="sm" variant="outline"><a href={'/api/jobs/' + job.id + '/result.md'} download>Скачать Markdown</a></Button>
+              <Button size="sm" onClick={() => void library.saveResult(job.id).catch(library.reportError)}>Сохранить без генерации</Button>
+            </>}
             {canRetry && <RetryJob job={job} state={state}/>}
-            {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}>Создать конспект</Link></Button>}
-            {job.status === 'failed' && !canRetry && !canReuse && job.mode === 'real' && ownsJob && canWrite && <Button asChild size="sm" variant="outline"><Link to={'/new?course=' + job.courseId + (job.category ? '&folder=' + encodeURIComponent(job.category) : '')}>Новое задание</Link></Button>}
+            {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}>{canRetry || job.noteId ? 'Создать по расшифровке' : 'Создать конспект'}</Link></Button>}
+            {job.status === 'failed' && !pending && !canRetry && !canReuse && job.mode === 'real' && ownsJob && canWrite && <Button asChild size="sm" variant="outline"><Link to={'/new?course=' + job.courseId + (job.category ? '&folder=' + encodeURIComponent(job.category) : '')}>Новое задание</Link></Button>}
             {job.transcriptAssetId && <Button asChild size="sm" variant="outline"><a href={'/api/assets/' + job.transcriptAssetId} download><Download size={14}/>Расшифровка</a></Button>}
           </div></div>
           <div className="inline-job-steps" id={'stages-' + job.id} hidden={!expanded}>{expanded && <JobSteps job={job}/>}</div>
         </Fragment>
       })}</div>
+      {visible.length < jobs.length && <Button variant="ghost" onClick={() => setLimit(size => size+40)}>Показать ещё задания</Button>}
     </div>
   </>
 }
@@ -503,7 +589,7 @@ function RetryJob({ job, state }: { job: Job; state: AppState }) {
   }
   return <div className="job-retry">
     {transcribes && <TranscriptionNotice transcriptionProvider={state.transcriptionProvider} transcriptionHost={state.transcriptionHost} transcriptionAllowed={state.transcriptionAllowed} retry={job.failedStage === 'transcribing'}/>}
-    {job.mode === 'real' && job.failedStage === 'generating' && <p className="field-hint">Повтор заново отправит материалы модели. Если провайдер тарифицирует запросы, ранее обработанные фрагменты могут быть оплачены повторно.</p>}
+    {job.mode === 'real' && (job.failedStage === 'generating' || job.failedStage === 'preparing') && <p className="field-hint">Повтор заново отправит материалы модели. Часть слайдов уже могла быть обработана. Если провайдер тарифицирует запросы, ранее обработанные фрагменты могут быть оплачены повторно.</p>}
     {job.retryNeedsVideo && <>
       <p className="field-hint">Для повтора выберите исходное видео. Параметры задания{job.pdfName ? ' и презентация' : ''} сохранятся.</p>
       <input hidden ref={input} type="file" accept=".mp4,.mkv,.mov,.webm" aria-label="Исходное видео для повтора" onChange={event => {
@@ -549,7 +635,7 @@ function ReaderPage({ note, state, entries, onOutline, basePath = '' }: { note: 
   const [mobileToc, setMobileToc] = useState(false)
   useEffect(() => { setMobileToc(false) }, [note.id])
   const job = state.jobs.find(j => j.id === note.jobId)
-  return <><div className="reader-heading"><h1>{note.title}</h1><div className="reader-info"><div className="reader-meta"><time dateTime={new Date(note.createdAt).toISOString()}>{formatDate(note.createdAt)}</time>{job?.pdfAssetId && <Link to={{ hash: '#presentation' }}>Презентация</Link>}{note.origin !== 'manual' && <span>{note.isMock ? 'Учебный пример' : job?.provider ? `Из видео · ${PROVIDER_NAMES[job.provider]}` : 'Из видео'}</span>}</div></div></div>{!basePath && note.isMock && <p className="reader-demo">Учебный пример. Содержимое источника не анализировалось.</p>}{entries.length > 0 && <div className="mobile-toc"><button aria-expanded={mobileToc} onClick={() => setMobileToc(!mobileToc)}><ListOrdered size={16} />Оглавление<ChevronDown size={15} /></button>{mobileToc && <QuartzToc entries={entries} onNavigate={() => setMobileToc(false)} />}</div>}<QuartzArticle onOutline={onOutline} title={note.title} markdown={note.markdown} />{job?.pdfAssetId && <Presentation key={job.pdfAssetId} asset={job.pdfAssetId} embedded={note.markdown.includes(`/api/assets/${job.pdfAssetId}/slides/`)} name={job.pdfName ?? "Слайды.pdf"} />}{job && <details className="mobile-context mobile-source"><summary>Материалы и параметры</summary><SourceDetails note={note} state={state}/></details>}<Link className="back-link" to={folderLink(note.courseId, note.category)}><ArrowLeft size={15} />К категории</Link></>
+  return <><div className="reader-heading"><h1>{note.title}</h1><div className="reader-info"><div className="reader-meta"><time title={new Date(note.createdAt).toLocaleString('ru-RU')} dateTime={new Date(note.createdAt).toISOString()}>Создано {formatDate(note.createdAt)}</time>{note.updatedAt && formatDate(note.updatedAt) !== formatDate(note.createdAt) && <time dateTime={new Date(note.updatedAt).toISOString()} title={new Date(note.updatedAt).toLocaleString('ru-RU')}>Изменено {formatDate(note.updatedAt)}</time>}{job?.pdfAssetId && <Link to={{ hash: '#presentation' }}>Презентация</Link>}{note.origin !== 'manual' && <span>{note.isMock ? 'Учебный пример' : job?.provider ? `Из видео · ${PROVIDER_NAMES[job.provider]}` : 'Из видео'}</span>}</div></div></div>{!basePath && note.isMock && <p className="reader-demo">Учебный пример. Содержимое источника не анализировалось.</p>}{entries.length > 0 && <div className="mobile-toc"><button aria-expanded={mobileToc} onClick={() => setMobileToc(!mobileToc)}><ListOrdered size={16} />Оглавление<ChevronDown size={15} /></button>{mobileToc && <QuartzToc entries={entries} onNavigate={() => setMobileToc(false)} />}</div>}<QuartzArticle onOutline={onOutline} title={note.title} markdown={note.markdown} />{job?.pdfAssetId && <Presentation key={job.pdfAssetId} asset={job.pdfAssetId} embedded={note.markdown.includes(`/api/assets/${job.pdfAssetId}/slides/`)} name={job.pdfName ?? "Слайды.pdf"} />}{job && <details className="mobile-context mobile-source"><summary>Материалы и параметры</summary><SourceDetails note={note} state={state}/></details>}<Link className="back-link" to={folderLink(note.courseId, note.category)}><ArrowLeft size={15} />К категории</Link></>
 }
 
 function SourceDetails({ note, state }: { note: Note; state: AppState }) {

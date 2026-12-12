@@ -2,6 +2,8 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'reac
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { Folder, FolderOpen, BookOpen, Code, FlaskConical, Sigma, Music, Pencil, FileText, ChevronRight, ChevronDown } from 'lucide-react'
 import { canDeleteNote, type Course, type Note } from '../data/model'
+import type { folderIndex } from '../data/library-index'
+import { noteRoute } from '../lib/routes'
 import { plural } from '../lib/utils'
 import { library, useSession } from '../data/store'
 import { Button } from './ui/button'
@@ -54,6 +56,7 @@ export function NoteExportLinks({ id }: { id: string }) {
   return <>
     <Button asChild variant="ghost" size="sm"><a download href={url}>Скачать Markdown</a></Button>
     <Button asChild variant="ghost" size="sm"><a download href={url + '?format=zip'}>Markdown с файлами (.zip)</a></Button>
+    <small className="export-hint">Ссылки из сохранённого текста, PDF и расшифровка задания</small>
   </>
 }
 
@@ -87,10 +90,10 @@ export function NoteActions({ note, course, children, tableRow }: NoteActionsPro
     finally { setSaving(false) }
   }
   async function deleteNote() {
-    if (!window.confirm(`Удалить заметку «${note.title}»?`)) return
+    if (!window.confirm(`Удалить заметку «${note.title}» из «${[course.title, note.category].filter(Boolean).join(' › ')}»?`)) return
     try {
       await library.deleteNote(note.id)
-      if (location.pathname === url || location.pathname === url + '/edit') navigate(folderLink(course.id, note.category))
+      if (noteRoute(location.pathname).id === note.id) navigate(folderLink(course.id, note.category))
     } catch (e) { library.reportError(e) }
   }
 
@@ -142,10 +145,16 @@ export function folderLink(root: string, path = '') {
   return '/courses/' + root + (path ? '?' + new URLSearchParams({folder: path}) : '')
 }
 
+export function courseAudience(course: Course) {
+  if (course.workspace !== 'shared') return 'Личная'
+  return course.role === 'owner' ? 'Общая · вы владелец' :
+    'Общая · ' + (course.ownerName || 'другой владелец') + (course.role === 'viewer' ? ' · чтение' : ' · редактирование')
+}
+
 export function CategoryOptions({ courses, parentsOnly = false }: { courses: Course[]; parentsOnly?: boolean }) {
   return <>{courses.flatMap(root => ['', ...(root.folders ?? [])].filter(path => !parentsOnly || path.split('/').length < 6).map(path =>
     <option key={root.id + '/' + path} value={root.id + (path ? '/' + path : '')}>
-      {[root.title, ...path.split('/').filter(Boolean)].join(' › ')}
+      {[root.title, ...path.split('/').filter(Boolean)].join(' › ')}{(root.workspace === 'shared' || courses.some(c => c !== root && c.title === root.title)) ? ' · ' + courseAudience(root) : ''}
     </option>))}</>
 }
 
@@ -185,7 +194,10 @@ export function DirectoryRow({ course, path = '', count, manage, startNew, addFo
     }} onKeyDown={event => {
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {event.preventDefault(); openRowActions(event.currentTarget)}
     }}>
-      <Link draggable={false} to={folderLink(course.id,path)}><span className="folder-symbol"><CourseIcon course={course} path={path}/></span><strong>{name}</strong></Link>
+      <Link draggable={false} to={folderLink(course.id,path)} aria-describedby={!path && course.workspace === 'shared' ? 'audience-' + course.id : undefined}><span className="folder-symbol"><CourseIcon course={course} path={path}/></span><span className="directory-name">
+        <strong>{name}</strong>
+        {!path && course.workspace === 'shared' && <small id={'audience-' + course.id} aria-hidden="true" className="shared-label">{courseAudience(course)}</small>}
+      </span></Link>
       <span>{plural(count,['заметка','заметки','заметок'])}</span>
       <CategoryMenu label={'Действия: ' + name} course={course} path={path} manage={manage}>
         <Button asChild size="sm" variant="ghost"><Link to={folderLink(course.id,path)}>Открыть категорию</Link></Button>
@@ -200,26 +212,27 @@ export function DirectoryRow({ course, path = '', count, manage, startNew, addFo
 }
 
 type BranchProps = {
-  course: Course; notes: Note[]; search: string; selected: string; manage: ManageCategory;
+  course: Course; index: ReturnType<typeof folderIndex>; search: string; selected: string; manage: ManageCategory;
   addFolder: (course: Course, parent: string) => void; startNew: (id: string, path: string) => void
 }
 
-function FolderBranch({ course, notes, search, selected, addFolder, startNew, manage, path }: BranchProps & { path: string }) {
+function FolderBranch({ course, index, search, selected, addFolder, startNew, manage, path }: BranchProps & { path: string }) {
   const location = useLocation()
   const currentBranch = selected === path || selected.startsWith(path + '/')
   const [opened, setOpened] = useState(currentBranch)
   useEffect(() => { if (currentBranch) setOpened(true) }, [currentBranch, selected])
-  const expanded = !!search || opened
+  const [hiddenFor, setHiddenFor] = useState('')
+  const expanded = search ? hiddenFor !== search : opened
   const name = path.split('/').at(-1)!
   const current = location.pathname === '/courses/' + course.id && selected === path
   return <div className="folder-branch">
-    <CategoryDropArea course={course} path={path} onExpand={() => setOpened(true)} className={`course-tree-row ${current ? 'is-current' : ''}`} onContextMenu={event => {
+    <CategoryDropArea course={course} path={path} onExpand={() => { setOpened(true); setHiddenFor('') }} className={`course-tree-row ${current ? 'is-current' : ''}`} onContextMenu={event => {
       event.preventDefault()
       openRowActions(event.currentTarget, {x:event.clientX,y:event.clientY})
     }} onKeyDown={event => {
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); openRowActions(event.currentTarget) }
     }}>
-      <button className="tree-toggle" aria-label={(expanded ? 'Свернуть ' : 'Развернуть ') + name} aria-expanded={expanded} onClick={() => setOpened(!opened)}>{expanded ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}</button>
+      <button className="tree-toggle" aria-label={(expanded ? 'Свернуть ' : 'Развернуть ') + name} aria-expanded={expanded} onClick={() => search ? setHiddenFor(expanded ? search : '') : setOpened(!opened)}>{expanded ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}</button>
       <Link draggable={false} to={folderLink(course.id,path)} className="course-tree-link" aria-current={current ? 'page' : undefined} title={name}><CourseIcon course={course} path={path} open={expanded}/><span>{name}</span></Link>
       <CategoryMenu label={'Действия: ' + name} course={course} path={path} manage={manage}>
         <Button asChild size="sm" variant="ghost"><Link to={folderLink(course.id,path)}>Открыть категорию</Link></Button>
@@ -229,20 +242,20 @@ function FolderBranch({ course, notes, search, selected, addFolder, startNew, ma
         </>}
       </CategoryMenu>
     </CategoryDropArea>
-    {expanded && <div className="tree-children"><NoteBranches course={course} notes={notes} search={search} selected={selected} addFolder={addFolder} startNew={startNew} manage={manage} parent={path}/></div>}
+    {expanded && <div className="tree-children"><NoteBranches course={course} index={index} search={search} selected={selected} addFolder={addFolder} startNew={startNew} manage={manage} parent={path}/></div>}
   </div>
 }
 
 export function NoteBranches(props: BranchProps & { parent?: string }) {
-  const { notes, course, parent = '', search } = props
-  const folders = childFolders(course,parent).filter(path => !search || (course.title + '/' + path).toLowerCase().includes(search.toLowerCase()) ||
-    course.folders?.some(child => child.startsWith(path + '/') && child.toLowerCase().includes(search.toLowerCase())) ||
-    notes.some(n => n.category === path || n.category?.startsWith(path + '/')))
-  const leaves = notes.filter(n => (n.category || '') === parent)
+  const { index, course, parent = '' } = props
+  const folders = index.children.get(parent) ?? []
+  const [limit,setLimit] = useState(50)
+  const leaves = index.leaves.get(parent) ?? []
   return <>{folders.map(path => <FolderBranch key={path} {...props} path={path}/>)}
-    {leaves.map(note => <NoteActions key={note.id} note={note} course={course}>
+    {leaves.slice(0,limit).map(note => <NoteActions key={note.id} note={note} course={course}>
       <NavLink draggable={false} title={note.title} to={'/notes/' + note.id}><FileText size={13}/><span>{note.title}</span></NavLink>
     </NoteActions>)}
+    {leaves.length > limit && <Button variant="ghost" size="sm" onClick={() => setLimit(size => size+50)}>Ещё заметки</Button>}
     {!leaves.length && !folders.length && <span className="tree-empty-note">Пусто</span>}
   </>
 }

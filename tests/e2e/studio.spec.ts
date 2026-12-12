@@ -49,7 +49,7 @@ test('explicit legacy import preserves source localStorage and exports exact Mar
   await page.addInitScript(seed => { localStorage.setItem('lecturevault.library.v1', JSON.stringify(seed)) }, seed)
   await signIn(page, accounts.author)
   await page.getByRole('button', { name: 'Импортировать локальные категории и заметки' }).click()
-  await expect(page.getByRole('status').filter({ hasText: 'Импортировано' })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Добавлено заметок — 1' })).toBeVisible()
   const note = (await (await page.request.get('/api/state')).json()).notes.find((n: { title: string }) => n.title === 'Импортированный текст')
   await page.goto(`/notes/${note.id}`); await expect(page.locator('.quartz-reader article')).toBeVisible()
   await page.getByLabel('Скачать заметку', { exact: true }).click()

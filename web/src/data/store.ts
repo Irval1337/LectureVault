@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { initialState, STORAGE_KEY, type AppState, type Job, type JobInput, type Note } from './model'
 import { api, ApiError, uploadJob } from './api'
+import { noteRoute } from '../lib/routes'
 import { clearUserMemoryDrafts } from './note-drafts'
 import { clearJobSubmission, jobSubmissionId } from './job-submission'
 
@@ -14,7 +15,13 @@ let writeGeneration = 0
 let unsyncedWrites = false
 let initialized = false
 let refreshing: Promise<void> | undefined
-let lastPayload = ''
+let syncToken = ''
+let active = false
+for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+  window.addEventListener(event, e => { if (e.isTrusted) active = true }, { passive: true, capture: true })
+}
+type Snapshot = Omit<AppState, 'expandedCourses' | 'readerTheme'> & {sync: string}
+type SyncUpdate = Snapshot | {sync: string; jobs: Job[]} | {sync: string; progress: Record<string, number | null>}
 const noteCache = new Map<string, Note>()
 const noteRequests = new Map<string, Promise<Note | undefined>>()
 const listeners = new Set<() => void>()
@@ -40,16 +47,29 @@ async function refresh(force = false) {
   const generation = writeGeneration
   refreshing = (async () => {
     try {
-      const payload = await api<Omit<AppState, 'expandedCourses' | 'readerTheme'>>('/state', { signal: AbortSignal.timeout(20000) })
+      const headers: Record<string,string> = {}
+      headers['X-LectureVault-Sync'] = !force && syncToken ? syncToken : 'start'
+      if (active) headers['X-LectureVault-Active'] = '1'
+      active = false
+      const payload = await api<SyncUpdate>('/state', { headers, signal: AbortSignal.timeout(20000) })
       if (session.user?.id !== requestingUser || generation !== writeGeneration) return
-      const serialized = JSON.stringify(payload)
-      if (serialized !== lastPayload) {
-        lastPayload = serialized
+      syncToken = payload.sync ?? ''
+      if ('progress' in payload) {
+        const updated = Object.keys(payload.progress)
+        if (updated.length && state.jobs.some(j => Object.hasOwn(payload.progress, j.id) && j.recognitionPercent !== (payload.progress[j.id] ?? undefined))) {
+          const jobs = state.jobs.map(j => Object.hasOwn(payload.progress, j.id)
+            ? { ...j, recognitionPercent: payload.progress[j.id] ?? undefined } : j)
+          state = { ...state, jobs }; emit()
+        }
+      } else if (!('notes' in payload)) {
+        state = { ...state, jobs: payload.jobs }; emit()
+      } else {
+        const route = noteRoute(window.location.pathname)
         const notes = payload.notes.map(note => {
           const cached = noteCache.get(note.id)
-          const editing = window.location.pathname === `/notes/${note.id}/edit`
+          const editing = route.editing && route.id === note.id
           if (cached && cached.revision !== note.revision && !editing) noteCache.delete(note.id)
-          return cached && (cached.revision === note.revision || editing) ? { ...cached, courseId: note.courseId, category: note.category } : note
+          return cached && (cached.revision === note.revision || editing) ? { ...cached, courseId: note.courseId, category: note.category, serverRevision: note.revision } : note
         })
         const visibleNotes = new Set(notes.map(note => note.id))
         for (const id of noteCache.keys()) if (!visibleNotes.has(id)) noteCache.delete(id)
@@ -74,7 +94,7 @@ async function refresh(force = false) {
 function syncAfterWrite() {
   // A poll started before the commit may still return the previous snapshot.
   writeGeneration++
-  lastPayload = ''
+  syncToken = ''
   unsyncedWrites = true
   emit()
   return refresh(true)
@@ -96,7 +116,7 @@ function cacheNote(note: Note) {
 function resetLibrary() {
   writeGeneration++
   unsyncedWrites = false
-  lastPayload = ''; syncError = ''; actionError = ''
+  syncToken = ''; syncError = ''; actionError = ''
   noteCache.clear()
   state = initialState()
 }
@@ -109,6 +129,9 @@ async function changeNote(endpoint: string, method: 'PATCH' | 'POST', body: obje
   void syncAfterWrite()
   return note
 }
+
+// Storage events are not delivered when the first marker write exceeds the browser quota.
+const deletionEvents = typeof BroadcastChannel === 'function' ? new BroadcastChannel('lecturevault-account-removal') : undefined
 
 export const auth = {
   subscribe,
@@ -134,10 +157,21 @@ export const auth = {
     session = { ...session, user, loading: false, error: '' }
     resetLibrary(); state = { ...state, ...preferences() }; await refresh(true); emit(); notifyAuth()
   },
-  eraseLocalUserData(userId: string) {
+  eraseLocalUserData(userId: string, announce = true) {
     clearUserMemoryDrafts(userId)
     clearJobSubmission(userId)
-    for (const key of Object.keys(localStorage)) if (key === `lecturevault.ui.${userId}` || key === `lecturevault.space.${userId}` || key === `lecturevault.generation-draft.${userId}` || key.startsWith(`lecturevault.note-draft.${userId}.`)) localStorage.removeItem(key)
+    if (announce) deletionEvents?.postMessage(userId)
+    const marker = 'lecturevault.erased.' + userId
+    try { localStorage.setItem(marker, '1') } catch { /* Retry after releasing space. */ }
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key === `lecturevault.ui.${userId}` || key === `lecturevault.space.${userId}` ||
+          key === `lecturevault.generation-draft.${userId}` || key.startsWith(`lecturevault.note-draft.${userId}.`)) {
+          localStorage.removeItem(key)
+        }
+      }
+      localStorage.setItem(marker, '1')
+    } catch { /* The in-memory marker still prevents another write by this editor. */ }
   },
   updateUser(user: User) { session = { ...session, user }; emit() },
   clear(error = '') { session = { ...session, user: null, error }; resetLibrary(); emit(); notifyAuth() },
@@ -172,8 +206,8 @@ export const library = {
     }).finally(() => { noteRequests.delete(key) })
     noteRequests.set(key, request); return request
   },
-  async moveNote(id: string, courseId: string, path: string) {
-    await api(`/notes/${id}/category`, { method: 'PUT', body: JSON.stringify({ courseId, path, existingOnly: true }) })
+  async moveNote(id: string, courseId: string, path: string, confirmation?: string, currentCopy = false) {
+    await api(`/notes/${id}/category`, { method: 'PUT', body: JSON.stringify({ courseId, path, existingOnly: true, confirmation, currentCopy }) })
     await syncAfterWrite()
   },
   async setCourseIcon(id: string, icon: string, path = '') {
@@ -238,6 +272,8 @@ export const library = {
     const owner = session.user?.id
     if (!owner) throw new Error('Войдите снова, чтобы создать задание.')
     const submissionId = jobSubmissionId(owner, input, video, pdf)
+    await api('/courses/' + input.courseId + '/generation-capacity?key=' + submissionId)
+    if (owner !== session.user?.id) throw new Error('Войдите снова перед загрузкой.')
     const body = new FormData(); body.set('metadata', JSON.stringify(input))
     if (video) body.set('video', video)
     if (pdf) body.set('pdf', pdf)
@@ -253,6 +289,10 @@ export const library = {
       void syncAfterWrite()
     }
     return result.id
+  },
+  async saveResult(id: string) {
+    await api('/jobs/' + id + '/save-result', { method: 'POST' })
+    await syncAfterWrite()
   },
   async cancel(id: string) { await api(`/jobs/${id}/cancel`, { method: 'POST' }); await syncAfterWrite() },
   async retry(id: string, transcriptionTarget: string, video?: File) {
@@ -271,8 +311,10 @@ export const library = {
   },
   async importLocal() {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return
-    await api('/import', { method: 'POST', body: raw }); await syncAfterWrite()
+    if (!raw) return 0
+    const result = await api<{ imported: number }>('/import', { method: 'POST', body: raw })
+    await syncAfterWrite()
+    return result.imported
   },
   async importMarkdown(body: string, courseId: string) {
     const owner = session.user?.id
@@ -292,5 +334,16 @@ export function useLibrarySyncError() { return useSyncExternalStore(subscribe, (
 export function useLibraryActionError() { return useSyncExternalStore(subscribe, () => actionError) }
 export function useSession() { return useSyncExternalStore(subscribe, auth.getSnapshot) }
 
-window.addEventListener('storage', event => { if (event.key === 'lecturevault.auth-event') void auth.initialize(true) })
+deletionEvents?.addEventListener('message', event => {
+  const user = session.user?.id
+  if (user && event.data === user) {
+    auth.eraseLocalUserData(user, false)
+    void auth.initialize(true)
+  }
+})
+window.addEventListener('storage', event => {
+  const user = session.user?.id
+  if (user && event.key === 'lecturevault.erased.' + user) auth.eraseLocalUserData(user, false)
+  if (event.key === 'lecturevault.auth-event') void auth.initialize(true)
+})
 window.addEventListener('pageshow', event => { if (event.persisted) void auth.initialize(true) })

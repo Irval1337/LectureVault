@@ -171,7 +171,7 @@ test('storage filters unused files and presents the editor quota without highlig
   expect(created.status()).toBe(201)
   const note = await created.json()
   const upload = async (name: string) => {
-    const buffer = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from(name)])
+    const buffer = Buffer.concat([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC', 'base64'), Buffer.from(name)])
     const result = await page.request.post(`/api/notes/${note.id}/assets`, {
       headers, multipart: { file: { name, mimeType: 'image/png', buffer } },
     })

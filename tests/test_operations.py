@@ -5,6 +5,8 @@ import tarfile
 from dataclasses import replace
 
 import pytest
+
+from tests.images import PNG
 from fastapi.testclient import TestClient
 
 from backend.api import create_app
@@ -88,7 +90,7 @@ def test_backup_restore_preserves_documents_assets_and_requires_password_recover
             db.execute("""INSERT INTO jobs(id,course_id,created_by,payload,status,created_at)
                        VALUES ('archive',?,?,'{"videoArchive":"queued","archiveSttProvider":"openrouter"}','ready',1)""",
                        (cid, author['id']))
-        image = b'\x89PNG\r\n\x1a\nsynthetic'
+        image = PNG + b'synthetic'
         asset = c.post(f"/api/notes/{document['id']}/assets", files={'file': ('x.png', image, 'image/png')}).json()['url']
         target = tmp_path / 'backups' / 'snapshot.tar.gz'
         backup(source, target)

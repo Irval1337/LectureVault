@@ -6,10 +6,8 @@ from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-_ASSET_PATH = r'/api/assets/(?P<asset>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})'
-_SLIDE_PATH = r'/slides/(?P<page>[1-9][0-9]{0,2})\.jpg'
-_ASSET_URL = re.compile(r'(?<![\w/.:@-])' + _ASSET_PATH + r'(?:' + _SLIDE_PATH + r')?(?![\w/-])')
-_SLIDE_IMAGE = re.compile(r'!\[(?P<alt>[^\]\n]*)\]\(' + _ASSET_PATH + _SLIDE_PATH + r'\)')
+from .markdown_assets import rewrite
+
 _UNSAFE_FILENAME = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
 _WINDOWS_DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])', re.IGNORECASE)
 
@@ -27,16 +25,10 @@ def filename(value, default):
 
 
 def localized_markdown(markdown, assets):
-    def local_url(match):
-        target = assets.get(match['asset'])
-        if not target:
-            return match[0]
-        url = quote(target, safe='/')
-        return url + '#page=' + match['page'] if match['page'] else url
-
-    # A slide preview is served by LectureVault. In the archive it opens the original PDF page.
-    markdown = _SLIDE_IMAGE.sub(lambda match: match[0][1:] if match['asset'] in assets else match[0], markdown)
-    return _ASSET_URL.sub(local_url, markdown)
+    def local_url(asset, page):
+        if asset in assets:
+            return quote(assets[asset], safe='/') + ('#page=' + page if page else '')
+    return rewrite(markdown, local_url, export=True)
 
 
 def open_asset_fd(path):

@@ -67,6 +67,7 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
   const [dragged, setDragged] = useState<Note>()
   const [draggedCategory, setDraggedCategory] = useState<CategoryLocation>()
   const [announcement, setAnnouncement] = useState('')
+  const [pendingNote, setPendingNote] = useState<{note: Note; course: Course; path: string; token: string; message: string}>()
   const [dialog, setDialog] = useState<MoveDialog>()
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -76,13 +77,30 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
     const source = coursesById.get(note.courseId)
     return writable(source) && writable(course) && (source?.id === course.id || canDeleteNote(source, note, user?.id))
   }
-  async function move(note: Note, course: Course, path: string) {
+  async function move(note: Note, course: Course, path: string, token?: string, copy = false) {
     if (!canMove(note, course) || (note.courseId === course.id && (note.category ?? '') === path)) return
     setAnnouncement('')
-    await library.moveNote(note.id, course.id, path)
+    try {
+      await library.moveNote(note.id, course.id, path, token, copy)
+    } catch (error) {
+      if (!(error instanceof ApiError && error.code === 'NOTE_ACCESS_CHANGE' && error.confirmation)) throw error
+      setError('')
+      setPendingNote({note, course, path, token: error.confirmation, message: error.message})
+      return
+    }
+    setPendingNote(undefined)
+    if (copy) { setAnnouncement('Копия сохранена в категории «' + course.title + '».'); return }
     setAnnouncement(`«${note.title}» перемещена в «${[course.title, path].filter(Boolean).join(' › ')}».`)
   }
 
+  async function finishNote(copy: boolean) {
+    if (!pendingNote || saving) return
+    const { note, course, path, token } = pendingNote
+    setSaving(true)
+    try { await move(note, course, path, token, copy) }
+    catch (err) { setError((err as Error).message) }
+    finally { setSaving(false) }
+  }
   const canRelocate = (source: CategoryLocation) => canPromote(source) ||
     (source.course.role === 'owner' && targets.some(target => canMoveCategory(source, target)))
   function chooseCategory(source: CategoryLocation) {
@@ -136,6 +154,17 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
   return <NoteMoveContext.Provider value={{ courses, dragged, setDragged, canMove, move, draggedCategory, setDraggedCategory,
     canRelocate, chooseCategory, dropCategory: (source, destination) => relocate({ source, destination }, false) }}>
     {children}
+    {pendingNote && <Dialog open onOpenChange={open => { if (!open && !saving) setPendingNote(undefined) }}
+      title="Изменится доступ к заметке" description={pendingNote.note.title + ' → ' + locationLabel(pendingNote)}>
+      <p>{pendingNote.message}</p>
+      <p className="field-hint">Копия оставит оригинал на месте. В неё войдут только сохранённый текст и файлы по ссылкам в нём. Ссылка на слайд включает весь PDF.</p>
+      {error && <p role="alert" className="field-error">{error}</p>}
+      <div className="dialog-actions share-note-actions">
+        <Button variant="ghost" disabled={saving} onClick={() => setPendingNote(undefined)}>Отмена</Button>
+        <Button variant="outline" disabled={saving} onClick={() => void finishNote(false)}>Перенести с историей</Button>
+        <Button disabled={saving} onClick={() => void finishNote(true)}>Создать копию</Button>
+      </div>
+    </Dialog>}
     {dialog && <Dialog open onOpenChange={open => { if (!open && !saving) setDialog(undefined) }}
       title={dialog.confirmation ? 'Подтвердить перенос' : 'Переместить категорию'} description={locationLabel(dialog.source)}>
       <form className="course-form" onSubmit={submit}>

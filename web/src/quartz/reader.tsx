@@ -17,10 +17,11 @@ import { visit } from 'unist-util-visit'
 import { toString } from 'hast-util-to-string'
 import type { Root, Element } from 'hast'
 
-const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkRehype)
+const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkRehype, { clobberPrefix: '', footnoteLabel: 'Сноски', footnoteBackLabel: 'Вернуться к тексту' })
   .use(rehypeSanitize, { ...defaultSchema, attributes: { ...defaultSchema.attributes, code: [...(defaultSchema.attributes?.code ?? []), ['className', /^language-./, 'math-inline', 'math-display']] } })
-  .use(rehypeKatex, { trust: false, strict: 'ignore', output: 'htmlAndMathml' })
   .use(rehypeSlug, { prefix: 'section-' })
+
+const math = unified().use(rehypeKatex, { trust: false, strict: 'ignore', output: 'htmlAndMathml' })
 
 export type TocEntry = { depth: number; slug: string; text: string }
 export function compileMarkdown(markdown: string, title?: string) {
@@ -31,10 +32,13 @@ export function compileMarkdown(markdown: string, title?: string) {
   const localLinks: Element[] = []
   let slides = 0
   visit(tree, 'element', (node: Element) => {
+    if (typeof node.properties.id === 'string' && /^user-content-fn(?:ref)?-/.test(node.properties.id)) {
+      try { node.properties.id = decodeURIComponent(node.properties.id) } catch { /* Literal percent sign. */ }
+    }
     if (/^h[1-6]$/.test(node.tagName)) headingIds.add(String(node.properties.id))
-    if (/^h[2-4]$/.test(node.tagName)) toc.push({ depth: Number(node.tagName[1]) - 2, slug: String(node.properties.id), text: toString(node) })
+    if (/^h[2-4]$/.test(node.tagName) && node.properties.id !== 'user-content-footnote-label') toc.push({ depth: Number(node.tagName[1]) - 2, slug: String(node.properties.id), text: toString(node) })
     if (node.tagName === 'img' && node.properties.src !== '/demo-replication.svg' && !(typeof node.properties.src === 'string' && /^\/api\/assets\/[a-f0-9-]{36}(?:\/slides\/[1-9]\d{0,2}\.jpg)?$/.test(node.properties.src))) {
-      node.tagName = 'span'; node.children = [{ type: 'text', value: String(node.properties.alt || 'Внешнее изображение отключено') }]; node.properties = {}
+      node.tagName = 'span'; node.children = [{ type: 'text', value: 'Изображение недоступно' + (node.properties.alt ? ' · ' + String(node.properties.alt) : '') }]; node.properties = {}
     }
     if (node.tagName === 'img') {
       const { alt, caption, ratio } = imageDetails(String(node.properties.alt ?? ''), String(node.properties.title ?? ''))
@@ -59,10 +63,15 @@ export function compileMarkdown(markdown: string, title?: string) {
   for (const link of localLinks) {
     try {
       const fragment = decodeURIComponent(String(link.properties.href).slice(1))
+      if ('dataFootnoteRef' in link.properties || 'dataFootnoteBackref' in link.properties) {
+        link.properties.href = '#user-content-' + fragment
+        continue
+      }
       const id = 'section-' + fragment
       if (!headingIds.has(fragment) && headingIds.has(id)) link.properties.href = '#' + id
     } catch { /* Leave malformed fragments as written. */ }
   }
+  math.runSync(tree)
   return { tree, toc }
 }
 

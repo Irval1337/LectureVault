@@ -8,6 +8,8 @@ import wave
 
 import pytest
 
+from tests.images import PNG
+
 from backend import media, worker
 from backend.db import connect, job_json, now, uid
 from backend.manage import backup, deduplicate_storage, restore
@@ -18,7 +20,7 @@ VIDEO = b'0000ftypmp42lecture'
 REMUXED = b'0000ftypmp42same audio in a different container'
 DIFFERENT_AUDIO = b'0000ftypmp42different lecture'
 PDF = b'%PDF-1.7 synthetic course slides'
-IMAGE = b'\x89PNG\r\n\x1a\nsynthetic illustration'
+IMAGE = PNG + b'synthetic illustration'
 
 
 def submit(client, course_id, language='ru', video=VIDEO, pdf=PDF):
