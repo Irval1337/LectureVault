@@ -1,5 +1,5 @@
 export type Workspace = 'personal' | 'shared'
-export const PROVIDER_NAMES = { codex: 'Codex', claude: 'Claude Code', openai: 'Свой API' } as const
+export const PROVIDER_NAMES = { codex: 'Codex', claude: 'Claude Code', openai: 'Свой API', shared: 'Общая модель' } as const
 export type ProviderId = keyof typeof PROVIDER_NAMES
 export type Course = { folders?: string[]; folderIcons?: Record<string,string>; icon?: string; id: string; title: string; workspace: Workspace; createdAt: number; ownerId?: string; ownerName?: string; role?: 'owner' | 'editor' | 'viewer' }
 export type Note = { category?: string; id: string; courseId: string; title: string; markdown: string; createdAt: number; jobId?: string | null; contentLoaded?: boolean; serverRevision?: number; revision?: number; origin?: 'manual' | 'generated'; isMock?: boolean; updatedAt?: number; createdBy?: string | null }
@@ -10,7 +10,7 @@ export type JobInput = { category?: string;
   courseId: string; title: string; sourceType: 'file' | 'url'; sourceName: string; sourceSize?: number;
   reuseJobId?: string;
   preset: 'lecture' | 'seminar'; length: 'short' | 'medium' | 'detailed'; instructions: string;
-  targetWords?: number; slideLimit?: number | null; apiBase?: string; pdfName?: string; timestamps: boolean; mode?: 'mock' | 'real'; language?: 'ru' | 'en' | 'auto'; sourceAssetId?: string; pdfAssetId?: string; provider?: ProviderId; model?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'
+  targetWords?: number; slideLimit?: number | null; apiBase?: string; sharedTarget?: string; pdfName?: string; timestamps: boolean; mode?: 'mock' | 'real'; language?: 'ru' | 'en' | 'auto'; sourceAssetId?: string; pdfAssetId?: string; provider?: ProviderId; model?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'
 }
 export type Job = JobInput & { canRetry?: boolean; retryNeedsVideo?: boolean; transcriptAssetId?: string; effortApplied?: boolean; transcriptReused?: boolean; slidesReused?: boolean; slideTextCondensed?: number; slidesPartial?: boolean; recognitionPercent?: number; stageStartedAt?: number; failedStage?: JobStatus; id: string; status: JobStatus; createdAt: number; startedAt?: number; completedAt?: number; attempt: number; createdBy?: string; error?: string; errorCode?: string; noteId?: string }
 export function reuseMaterialsUrl(job: Pick<Job, 'id' | 'courseId' | 'category'>) {

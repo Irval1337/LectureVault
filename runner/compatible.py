@@ -54,6 +54,15 @@ def generation_limit(error, status=None):
     return None
 
 
+def quota_error(error):
+    if isinstance(error, dict):
+        if str(error.get('code') or error.get('type')) in ('402', '429', 'insufficient_quota', 'rate_limit_error', 'billing_error'):
+            return True
+        error = error.get('message', '')
+    return bool(re.search(r'credit balance is too low|insufficient (?:credits?|balance|quota)|'
+                          r'exceeded your current quota|billing hard limit', str(error)[:2000], re.IGNORECASE))
+
+
 def pinned_target(base, endpoint):
     url = httpx.URL(base + '/' + endpoint)
     addresses = [ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(
@@ -88,6 +97,8 @@ def request(config, endpoint, payload=None, *, detailed=False, timeout=None):
             with client.stream('POST' if payload else 'GET', url, headers=headers,
                                extensions=extensions, json=payload) as reply:
                 if reply.status_code != 200:
+                    if payload and reply.status_code in (402, 429):
+                        fail('API_QUOTA', 'Проверьте квоту и баланс API.')
                     if payload and reply.status_code in (400, 413, 422):
                         limit = generation_limit(None, reply.status_code)
                         if not limit and reply.headers.get('content-encoding', 'identity').lower() in ('', 'identity'):
@@ -98,7 +109,11 @@ def request(config, endpoint, payload=None, *, detailed=False, timeout=None):
                                     error = error[0]
                             except ValueError:
                                 error = raw.decode(errors='replace')
-                            limit = generation_limit(error.get('error', error) if isinstance(error, dict) else error)
+                            if isinstance(error, dict):
+                                error = error.get('error', error)
+                            if quota_error(error):
+                                fail('API_QUOTA', 'Проверьте квоту и баланс API.')
+                            limit = generation_limit(error)
                         if limit:
                             fail(limit, 'Материал не поместился в контекст выбранной модели.')
                     message = {401: 'Проверьте ключ API.', 403: 'Проверьте доступ ключа к модели.', 404: 'Проверьте Base URL и имя модели.', 429: 'Проверьте квоту и баланс.'}.get(reply.status_code, 'Проверьте совместимость адреса и модели.')
@@ -223,6 +238,8 @@ def generate(config, model, system, prompt, effort=None, *, detailed=False, imag
     if timeout is not None:
         options['timeout'] = timeout
     reply = request(config, 'chat/completions', payload, **options)
+    if 'error' in reply and quota_error(reply['error']):
+        fail('API_QUOTA', 'Проверьте квоту и баланс API.')
     try:
         choice = reply['choices'][0]
         if choice.get('finish_reason') in ('length', 'max_tokens', 'MAX_TOKENS'):

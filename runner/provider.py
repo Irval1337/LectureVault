@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.providers import (ANTHROPIC_BASE, DETAILED_GENERATION_SECONDS, DETAILED_REQUIRED_TOKEN_BUDGET,
                                EFFORTS, MAX_NOTE_CHARS, MAX_SLIDE_IMAGE_BYTES, MAX_SLIDE_IMAGES, OPENAI_BASE,
                                PROVIDERS, SLIDE_ANALYSIS_TIMEOUT, valid_model, valid_api_key)
-from . import compatible
+from . import compatible, shared
 from .common import auth, fail, run
 from .note_prompts import SLIDE_DESCRIPTION, note_instructions
 from .sandbox import abi
@@ -215,7 +215,12 @@ def catalog_for(identity, provider, force=False):
 @router.post('/providers/status')
 def provider_status(body: dict):
     identity = user_id(body.get('userId'))
-    refresh = body.get('refresh') is True
+    if body.get('sharedOnly'):
+        return {'providers': shared.catalog()}
+    return {'providers': [*personal_status(identity, body.get('refresh') is True)['providers'], *shared.catalog()]}
+
+
+def personal_status(identity, refresh):
     snapshot = generating_status.get(identity)
     if snapshot is not None:
         if refresh:
@@ -392,6 +397,7 @@ class SlideImage(BaseModel):
 
 
 class GenerationSelection(Identity):
+    sharedTarget: str | None = Field(default=None, max_length=64)
     model: str = Field(max_length=180)
     apiBase: str | None = Field(default=None, max_length=500)
     effort: str = Field(max_length=12)
@@ -611,6 +617,8 @@ def codex_note(body, option, system, prompt, detailed, images, timeout):
 def call_model(body, config, option, system, prompt, *, detailed=False, images=(), timeout=None):
     if images and not option.get('supportsImages'):
         fail('IMAGE_MODEL_REQUIRED', 'Выбранная модель не поддерживает анализ слайдов.')
+    if body.provider == 'shared':
+        return shared.generate(config, body.model, system, prompt, detailed=detailed, images=images, timeout=timeout)
     if body.provider == 'claude':
         return claude_note(body, system, prompt, detailed, images, timeout)
     if body.provider == 'codex':
@@ -631,6 +639,9 @@ def call_model(body, config, option, system, prompt, *, detailed=False, images=(
 
 
 def generation_context(body, snapshot):
+    if body.provider == 'shared':
+        user_id(body.userId)
+        return shared.context(body)
     validate_identity(body)
     if body.effort not in EFFORTS or (body.model and not valid_model(body.model)):
         fail('INVALID_MODEL', 'Выберите доступную модель и уровень рассуждения.')
@@ -662,6 +673,8 @@ def generation_context(body, snapshot):
 
 @router.post('/generate')
 def generate(body: GenerateInput):
+    if body.provider == 'shared':
+        return generate_note(body)
     if body.provider == 'openai' and body.model:
         return generate_note(body, openai_snapshot(body))
     return generate_serialized(body)
@@ -849,6 +862,8 @@ def describe_slides_with_model(body, snapshot=None):
 
 @router.post('/describe-slides')
 def describe_slides(body: GenerationSelection):
+    if body.provider == 'shared':
+        return describe_slides_with_model(body)
     if body.provider == 'openai':
         return describe_slides_with_model(body, openai_snapshot(body))
     return describe_slides_serialized(body)

@@ -54,7 +54,8 @@ def main():
     project = f'lecturevault-tests-{os.getpid()}'
     port, mail_port = free_port(), free_port()
     origin = f'http://127.0.0.1:{port}'
-    env = {**os.environ, 'LECTUREVAULT_PORT': str(port), 'LECTUREVAULT_MAIL_PORT': str(mail_port),
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith('LV_SHARED_LLM_')},
+           'LECTUREVAULT_PORT': str(port), 'LECTUREVAULT_MAIL_PORT': str(mail_port),
            'LV_MAILPIT_URL': f'http://127.0.0.1:{mail_port}', 'LV_PUBLIC_URL': origin, 'TEST_BASE_URL': origin,
            'LV_ENV': 'test', 'LV_MOCK_SECONDS': '4', 'LV_E2E_ISOLATED': '1', 'LV_STT_PROVIDER': 'local',
            'LV_SMTP_HOST': 'mailpit', 'LV_SMTP_PORT': '1025', 'LV_SMTP_TLS': 'none', 'LV_SMTP_USER': '',

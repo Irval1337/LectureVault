@@ -272,7 +272,12 @@ export const library = {
     const owner = session.user?.id
     if (!owner) throw new Error('Войдите снова, чтобы создать задание.')
     const submissionId = jobSubmissionId(owner, input, video, pdf)
-    await api('/courses/' + input.courseId + '/generation-capacity?key=' + submissionId)
+    const query = new URLSearchParams({ key: submissionId })
+    if (input.provider === 'shared') {
+      query.set('provider', 'shared')
+      query.set('sharedTarget', input.sharedTarget ?? '')
+    }
+    await api('/courses/' + input.courseId + '/generation-capacity?' + query)
     if (owner !== session.user?.id) throw new Error('Войдите снова перед загрузкой.')
     const body = new FormData(); body.set('metadata', JSON.stringify(input))
     if (video) body.set('video', video)

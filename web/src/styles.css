@@ -624,6 +624,17 @@ svg { flex-shrink: 0; }
 .provider-description { grid-area: description; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
 .provider-heading strong { font-size: 14px; font-weight: 550; }
 .provider-heading .provider-connected { color: var(--success); }
+.provider-priority { padding: 18px 0; border-bottom: 1px solid var(--border-default); }
+.provider-priority select { width: min(100%, 340px); }
+.provider-priority .field-hint { max-width: 520px; }
+.provider-picker, .shared-details { min-width: 0; overflow-wrap: anywhere; }
+.provider-picker select { width: 100%; }
+.provider-picker .field-label-row { align-items: center; }
+.provider-picker .inline-action { display: inline-flex; align-items: center; }
+.provider-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+.provider-priority .auth-notice { margin-top: 6px; }
+.shared-details .shared-quota strong { color: var(--text-primary); font-weight: 550; }
+.shared-details + p { margin-top: 4px; }
 .connection-dialog .provider-login > .button { justify-self: start; }
 .connection-dialog .provider-login { margin: 24px 0 16px; gap: 16px; }
 .connection-dialog .device-code-row { padding: 12px 0; border-bottom: 1px solid var(--border-default); justify-content: space-between; }
@@ -1080,7 +1091,7 @@ svg { flex-shrink: 0; }
 .note-editor.has-document-title .editor-title { padding:5px 10px; border:1px solid var(--border-strong); min-height:36px; font-size:15px; }
 .crepe-host .milkdown .milkdown-slash-menu { font-family:var(--font-ui); }
 :is(.auth-form,.settings-form,.provider-key-form,.note-form,.import-destination,.course-form) :is(input:not([type=checkbox],[type=radio]),select,textarea):not(:focus) {
-  background:var(--surface-input); border-color:color-mix(in srgb,var(--text-muted) 68%,var(--surface-input));
+  background-color:var(--surface-input); border-color:color-mix(in srgb,var(--text-muted) 68%,var(--surface-input));
 }
 @media(max-width:767px) {
   .reader-page .topbar .breadcrumbs:has(.compact-path) { flex:1; }

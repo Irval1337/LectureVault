@@ -199,6 +199,8 @@ def run_job(settings, row):
             slide_images = []
             selection = {'userId': row['created_by'], 'provider': job.get('provider', 'codex'),
                          'model': job.get('model') or '', 'effort': job.get('effort', 'medium'), 'apiBase': job.get('apiBase')}
+            if selection['provider'] == 'shared':
+                selection['sharedTarget'] = job.get('sharedTarget')
             provider_url = settings.provider_url(row['created_by'])
             if job.get('pdfPath') or job.get('pdfAssetId'):
                 set_stage(settings, job_id, 'preparing')
@@ -293,8 +295,8 @@ def claim(settings, lane=None):
                 SELECT 1 FROM jobs running WHERE running.created_by=j.created_by
                 AND running.status IN ({generating})
                 AND json_extract(running.payload,'$.mode')='real'
-                AND (coalesce(json_extract(j.payload,'$.provider'),'codex')<>'openai'
-                    OR coalesce(json_extract(running.payload,'$.provider'),'codex')<>'openai')
+                AND (coalesce(json_extract(j.payload,'$.provider'),'codex') NOT IN ('openai','shared')
+                    OR coalesce(json_extract(running.payload,'$.provider'),'codex') NOT IN ('openai','shared'))
             ))"""
         row = db.execute(f"""SELECT j.* FROM jobs j JOIN courses c ON c.id=j.course_id
             JOIN users owner ON owner.id=c.owner_id AND owner.disabled=0

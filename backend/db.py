@@ -206,6 +206,8 @@ def initialize(settings: Settings):
         CREATE TABLE IF NOT EXISTS media_garbage (path TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS sessions (
           digest TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS provider_preferences (
+          user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, provider TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS provider_links (user_id TEXT PRIMARY KEY REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS imports (
           user_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(user_id,digest));

@@ -44,6 +44,9 @@ def main():
     environment = {**os.environ, 'LV_DOMAIN': 'vault.test', 'LV_ACME_EMAIL': 'operator@example.com',
                    'LV_SUPPORT_EMAIL': 'support@example.com', 'LV_SMTP_HOST': 'mailpit', 'LV_SMTP_PORT': '1025',
                    'LV_SMTP_TLS': 'starttls', 'LV_SMTP_USER': 'smtp-acceptance', 'LV_MAIL_FROM': 'noreply@example.com',
+                   'LV_SHARED_LLM_PROVIDER': 'compatible', 'LV_SHARED_LLM_BASE_URL': 'http://model-api:8091/v1',
+                   'LV_SHARED_LLM_MODEL': 'local-free:v1', 'LV_SHARED_LLM_API_KEY': 'synthetic-shared-key',
+                   'LV_SHARED_LLM_DAILY_LIMIT': '5', 'LV_SHARED_LLM_USER_DAILY_LIMIT': '1', 'LV_SHARED_LLM_IMAGES': '0',
                    'LV_STT_PROVIDER': 'openrouter', 'LV_STT_BASE_URL': 'http://model-api:8091/v1',
                    'LV_STT_MODEL': 'openai/whisper-large-v3', 'LV_STT_ALLOWED_EMAILS': '*', 'COMPOSE_BAKE': 'false'}
     compose = f'''services:
@@ -95,9 +98,13 @@ volumes:
             run(['up', '-d', '--no-build', '--wait', '--wait-timeout', '180'], stdout=output, stderr=subprocess.STDOUT)
             run(['exec', '-T', 'media', 'sh', '-ec', 'test ! -e /opt/models/ggml-base.bin && test ! -e /opt/whisper/bin/whisper-cli && command -v ffmpeg && command -v pdftotext'], stdout=output, stderr=subprocess.STDOUT)
             for service in ('api', 'worker', 'media'):
-                run(['exec', '-T', service, 'sh', '-ec', 'test ! -e /secrets/stt/api-key && test ! -e /run/lv-stt/api-key'], stdout=output, stderr=subprocess.STDOUT)
+                run(['exec', '-T', service, 'sh', '-ec', 'test ! -e /secrets/stt/api-key && test ! -e /run/lv-stt/api-key && test -z "$LV_SHARED_LLM_API_KEY"'], stdout=output, stderr=subprocess.STDOUT)
             isolation = '''from pathlib import Path
-import subprocess, sys, tempfile
+import os, subprocess, sys, tempfile
+from runner.provider import cli_arguments
+assert os.environ['LV_SHARED_LLM_API_KEY'] == 'synthetic-shared-key'
+_, cli_env, _ = cli_arguments('5a21857e-b777-441a-9999-7c9c5a94d222', ['codex', '--version'])
+assert 'LV_SHARED_LLM_API_KEY' not in cli_env
 key = Path("/run/lv-stt/api-key")
 assert key.read_text() == "synthetic-speech-key"
 with tempfile.TemporaryDirectory() as root:

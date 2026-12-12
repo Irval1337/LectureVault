@@ -51,23 +51,29 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
   const fileInput = useRef<HTMLInputElement>(null)
   const pdfInput = useRef<HTMLInputElement>(null)
   const [upload, setUpload] = useState(draftRef.current.upload)
+  const [canGenerate, setCanGenerate] = useState(false)
+  const [providerVersion, refreshProviders] = useState(0)
   useEffect(() => {
     if (!upload) return
     let mounted = true
     void upload.then(result => {
       if (!mounted) return
       setUpload(undefined)
-      if ('errors' in result) setErrors(result.errors)
+      if ('errors' in result) {
+        setErrors(result.errors)
+        if (!result.errors.provider) return
+      }
       else if (!result.reused) {
         if (fileInput.current) fileInput.current.value = ''
         if (pdfInput.current) pdfInput.current.value = ''
-        setDraft(previous => ({ ...previous, file: undefined, pdfName: undefined, title: '', instructions: '' }))
+        setDraft(previous => ({ ...previous, file: undefined, pdfName: undefined, title: '', instructions: '',
+          ...defaultGeneration, apiBase: undefined, sharedTarget: undefined, priorityAtSelection: undefined }))
       }
+      refreshProviders(version => version + 1)
     })
     return () => { mounted = false }
   }, [upload])
   useEffect(() => { if (!fromJob && !draftRef.current.upload) draftRef.current.errors = errors }, [errors, draftRef, fromJob])
-  const [canGenerate, setCanGenerate] = useState(false)
   const [settingsUnavailable, setSettingsUnavailable] = useState(false)
   const { video: attachedVideo, pdf: attachedPdf } = draftRef.current
   const missingVideo = !sourceJob && draft.file && !attachedVideo
@@ -148,7 +154,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
     const formUrl = location.pathname + location.search
     let percent = 0
     notifyUpload(video ? { name, status: 'uploading', percent } : { name, status: 'submitting', uploaded: false })
-    const request = library.createJob({ courseId: draft.courseId, category: draft.category, title: draft.title.trim(), sourceType: 'file', sourceName: video?.name ?? sourceJob?.sourceName ?? '', sourceSize: video?.size, pdfName: pdf?.name ?? sourceJob?.pdfName, reuseJobId: sourceJob?.id, preset: draft.preset, length: draft.length, instructions: draft.instructions.trim(), targetWords: draft.wordGoal ? Number(draft.wordGoal) : undefined, slideLimit: draft.slideLimit === undefined ? 3 : draft.slideLimit, timestamps: false, mode: 'real', language: draft.language, provider: draft.provider, apiBase: draft.apiBase, model: draft.model, effort: draft.effort }, state.transcriptionTarget ?? 'local', video, pdf, video ? value => {
+    const request = library.createJob({ courseId: draft.courseId, category: draft.category, title: draft.title.trim(), sourceType: 'file', sourceName: video?.name ?? sourceJob?.sourceName ?? '', sourceSize: video?.size, pdfName: pdf?.name ?? sourceJob?.pdfName, reuseJobId: sourceJob?.id, preset: draft.preset, length: draft.length, instructions: draft.instructions.trim(), targetWords: draft.wordGoal ? Number(draft.wordGoal) : undefined, slideLimit: draft.slideLimit === undefined ? 3 : draft.slideLimit, timestamps: false, mode: 'real', language: draft.language, provider: draft.provider, apiBase: draft.apiBase, sharedTarget: draft.sharedTarget, model: draft.model, effort: draft.effort }, state.transcriptionTarget ?? 'local', video, pdf, video ? value => {
       if (value <= percent) return
       percent = value
       notifyUpload(value < 100 ? { name, status: 'uploading', percent } : { name, status: 'submitting', uploaded: true })
@@ -230,13 +236,26 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
           <fieldset className="preset-field"><legend className="field-label">Формат материала</legend><div className="length-options preset-options">{(['lecture', 'seminar'] as const).map(preset => <button type="button" key={preset} aria-pressed={draft.preset === preset} onClick={() => change('preset', preset)}>{preset === 'lecture' ? 'Лекция' : 'Семинар'}</button>)}</div></fieldset>
           <fieldset><legend className="field-label">Объём</legend><div className="length-options">{(['short', 'medium', 'detailed'] as const).map(length => <button key={length} type="button" aria-pressed={!draft.wordGoal && draft.length === length} onClick={() => { change('wordGoal', ''); change('length', length) }}>{LENGTH_LABELS[length]}</button>)}</div></fieldset>
           <label className="word-limit">Ориентир в словах<input id="note-word-goal" type="number" min={100} max={5000} placeholder="По выбранному объёму" value={draft.wordGoal ?? ''} onChange={e => change('wordGoal', e.target.value)} aria-invalid={!!errors.wordGoal} aria-describedby={errors.wordGoal ? 'word-goal-error' : undefined} /></label>{errors.wordGoal && <p id="word-goal-error" className="field-error" role="alert">{errors.wordGoal}</p>}
-          <p className="field-hint">При превышении лимита модели длинный материал может обрабатываться по частям. Дополнительные запросы могут оплачиваться отдельно.</p>
+          <p className="field-hint">{draft.provider === 'shared' ? 'Одно задание расходует одну бесплатную попытку, даже если конспект создаётся по частям.' : 'При превышении лимита модели длинный материал может обрабатываться по частям. Дополнительные запросы могут оплачиваться отдельно.'}</p>
           {!sourceJob && <div className="field-group"><label className="field-label" htmlFor="transcript-language">Язык речи</label><select id="transcript-language" value={draft.language} onChange={event => change('language', event.target.value as Draft['language'])}><option value="ru">Русский</option><option value="en">English</option><option value="auto">Определить автоматически</option></select></div>}
         </section>
       </div>
-      <div className="generation-layout generation-output"><section className="form-section generation-models"><div className="form-section-title"><h2>Генерация</h2></div><ProviderOptions onAvailabilityChange={setCanGenerate} value={draft} onChange={value => { setDraft(previous => ({ ...previous, ...value })); setErrors(previous => ({ ...previous, provider: '' })) }} />{errors.provider && <p className="field-error" role="alert">{errors.provider}</p>}</section>
+      <div className="generation-layout generation-output">
+        <section className="form-section generation-models">
+          <div className="form-section-title"><h2>Генерация</h2></div>
+          <ProviderOptions key={providerVersion} value={draft} onAvailabilityChange={setCanGenerate}
+            onRefresh={() => {
+              refreshProviders(version => version + 1)
+              setErrors(previous => ({ ...previous, provider: '' }))
+            }}
+            onChange={changes => {
+              setDraft(previous => ({ ...previous, ...changes }))
+              setErrors(previous => ({ ...previous, provider: '' }))
+            }} />
+          {errors.provider && <p className="field-error" role="alert">{errors.provider}</p>}
+        </section>
       <div className="generation-instructions"><label className="field-label" htmlFor="instructions">Инструкции к конспекту <span>необязательно</span></label><textarea id="instructions" maxLength={4000} rows={3} placeholder="Какие темы и примеры нужно сохранить?" value={draft.instructions} onChange={event => change('instructions', event.target.value)} /></div>
-      </div><div className="form-submit"><Button type="submit" disabled={blocked}>Создать конспект</Button></div>
+      </div><div className="form-submit"><Button type="submit" disabled={blocked || (draft.provider === 'shared' && !canGenerate)}>Создать конспект</Button></div>
       </fieldset>
     </form>
   </>

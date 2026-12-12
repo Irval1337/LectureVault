@@ -127,6 +127,13 @@ services:
     environment:
       <<: *speech
       LV_LOCAL_MODEL_BASES: ${LV_LOCAL_MODEL_BASES:-}
+      LV_SHARED_LLM_PROVIDER: ${LV_SHARED_LLM_PROVIDER:-}
+      LV_SHARED_LLM_MODEL: ${LV_SHARED_LLM_MODEL:-}
+      LV_SHARED_LLM_API_KEY: ${LV_SHARED_LLM_API_KEY:-}
+      LV_SHARED_LLM_BASE_URL: ${LV_SHARED_LLM_BASE_URL:-}
+      LV_SHARED_LLM_DAILY_LIMIT: ${LV_SHARED_LLM_DAILY_LIMIT:-}
+      LV_SHARED_LLM_USER_DAILY_LIMIT: ${LV_SHARED_LLM_USER_DAILY_LIMIT:-}
+      LV_SHARED_LLM_IMAGES: ${LV_SHARED_LLM_IMAGES:-0}
     extra_hosts: ["host.docker.internal:host-gateway"]
     build:
       context: .

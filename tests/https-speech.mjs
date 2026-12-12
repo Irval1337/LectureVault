@@ -16,6 +16,7 @@ export async function checkSpeech(page) {
     return { courseId: state.courses[0].id, target: state.transcriptionTarget }
   })
 
+  let source
   for (const reused of [false, true]) {
     const id = await page.evaluate(async ({ base64, courseId, target }) => {
       const form = new FormData()
@@ -41,6 +42,47 @@ export async function checkSpeech(page) {
     expect(result.transcript).toBe('Тестовая расшифровка получена через аудио API.')
     expect(result.markdown).toContain(result.transcript)
     expect(result.reused).toBe(reused)
+    source = id
   }
   console.log('PASS: HTTPS upload → FFmpeg → OpenRouter-compatible STT → Markdown and TXT, including cache reuse.')
+  await checkSharedGeneration(page, courseId, source)
+}
+
+async function checkSharedGeneration(page, courseId, source) {
+  const origin = new URL(page.url()).origin
+  await page.goto(origin + '/settings#connections')
+  const preference = page.getByLabel('Провайдер по умолчанию')
+  await expect(preference).toHaveValue('shared')
+  await preference.selectOption('openai')
+  await expect(page.getByText('Выбор по умолчанию сохранён.')).toBeVisible()
+  await page.reload()
+  await expect(preference).toHaveValue('openai')
+  await preference.selectOption('shared')
+  await expect(page.getByText('Выбор по умолчанию сохранён.')).toBeVisible()
+  page.once('dialog', dialog => dialog.accept())
+  const personal = page.locator('.provider-row').filter({ hasText: 'Свой API' })
+  await personal.getByRole('button', { name: 'Отключить', exact: true }).click()
+  await expect(personal).toContainText('Не подключён')
+  await page.goto(origin + '/new?course=' + courseId + '&fromJob=' + source)
+  const select = page.getByLabel('Провайдер', { exact: true })
+  await expect(select).toHaveValue('shared')
+  await expect(page.locator('.shared-details')).toContainText('1 из 1')
+  const submitted = page.waitForResponse(response => response.url().endsWith('/api/jobs') && response.request().method() === 'POST')
+  const submit = page.getByRole('button', { name: 'Создать конспект', exact: true })
+  await submit.click()
+  const response = await submitted
+  if (response.status() !== 201) throw Error(await response.text())
+  const { id } = await response.json()
+  await expect.poll(() => page.evaluate(async id => {
+    const job = await (await fetch('/api/jobs/' + id)).json()
+    if (job.status === 'failed') throw Error(job.errorCode + ' ' + job.error)
+    return [job.status, job.provider, job.model]
+  }, id), { timeout: 30000 }).toEqual(['ready', 'shared', 'local-free:v1'])
+  await page.goto(origin + '/new?course=' + courseId)
+  await expect(select).toHaveValue('shared')
+  await expect(submit).toBeDisabled()
+  await expect(page.getByRole('link', { name: 'Подключить в настройках' })).toBeVisible()
+  await expect(page.locator('.shared-details')).toContainText('лимит на сегодня исчерпан')
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('synthetic-shared-key')
+  console.log('PASS: Shared model priority, transcript reuse without a personal account and daily quota.')
 }

@@ -50,13 +50,18 @@ def throttle(settings, key, limit, seconds):
         consume_limit(db, key, limit, seconds)
 
 
-def consume_limit(db, key, limit, seconds):
+def limit_window(db, key, seconds, stamp):
     digest = hashlib.sha256(key.encode()).hexdigest()
-    stamp = now()
     window = stamp // (seconds * 1000)
     expires = (window + 1) * seconds * 1000
     row = db.execute('SELECT * FROM rate_limits WHERE key=?', (digest,)).fetchone()
-    if row and row['window'] == window and row['count'] >= limit:
+    return digest, window, expires, row['count'] if row and row['window'] == window else 0
+
+
+def consume_limit(db, key, limit, seconds, *, stamp=None):
+    stamp = now() if stamp is None else stamp
+    digest, window, expires, used = limit_window(db, key, seconds, stamp)
+    if used >= limit:
         raise HTTPException(429, 'Слишком много попыток. Попробуйте позже.',
                             headers={'Retry-After': str((expires - stamp + 999) // 1000)})
     db.execute('DELETE FROM rate_limits WHERE expires<=?', (stamp,))

@@ -8,11 +8,44 @@ import { Dialog } from './ui/dialog'
 import { useLibrary, useSession } from '../data/store'
 import { TranscriptionNotice } from './transcription-notice'
 
-export type Provider = { id: ProviderId; name: string; connected: boolean; managedBy?: string; baseUrl?: string; catalogError?: string; models: { id: string; name: string; efforts: string[]; supportsImages?: boolean }[]; login: { status: string; url?: string; userCode?: string } }
-export type GenerationOptions = { apiBase?: string; provider: ProviderId; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh' }
+type Model = { id: string; name: string; efforts: string[]; supportsImages?: boolean }
+type PersonalProvider = {
+  id: Exclude<ProviderId, 'shared'>; name: string; connected: boolean; models: Model[]
+  managedBy?: string; baseUrl?: string; catalogError?: string; login: { status: string; url?: string; userCode?: string }
+}
+type SharedProvider = {
+  id: 'shared'; name: string; connected: boolean; models: Model[]; service?: string; sharedTarget?: string
+  message?: string; remaining?: number; resetAt?: number; dailyLimit?: number; userDailyLimit?: number
+}
+type Provider = PersonalProvider | SharedProvider
+type Catalog = { providers: Provider[]; preferredProvider?: ProviderId | null }
+export type GenerationOptions = {
+  apiBase?: string; sharedTarget?: string; provider: ProviderId; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh'
+  priorityAtSelection?: ProviderId | null
+}
+
+function initialProvider({ providers, preferredProvider }: Catalog): ProviderId {
+  if (preferredProvider) return preferredProvider
+  if (providers.some(p => p.id === 'shared')) return 'shared'
+  return providers.find(p => p.connected)?.id ?? 'codex'
+}
+
+function SharedDetails({ provider }: { provider: SharedProvider }) {
+  const { models, service, resetAt, remaining, dailyLimit, userDailyLimit } = provider
+  const limit = Math.min(dailyLimit ?? 0, userDailyLimit ?? 0)
+  return <div className="shared-details">
+    {models.length > 0 && <p>{service} · {models[0].name}</p>}
+    {provider.message && <p>{provider.message}</p>}
+    {resetAt && <p className="shared-quota">
+      {remaining ? <>Осталось сегодня <strong>{remaining} из {limit}</strong> · </> : null}
+      Обновление в {new Date(resetAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+    </p>}
+  </div>
+}
+
 export const defaultGeneration: GenerationOptions = { provider: 'codex', model: '', effort: 'medium' }
-const endpoints = ['https://api.openai.com/v1', 'https://api.anthropic.com/v1', 'https://generativelanguage.googleapis.com/v1beta/openai', 'http://host.docker.internal:11434/v1']
-const endpointNames = ['OpenAI', 'Anthropic', 'Gemini', 'Ollama']
+const endpoints = ['https://api.openai.com/v1', 'https://api.anthropic.com/v1', 'https://openrouter.ai/api/v1', 'https://generativelanguage.googleapis.com/v1beta/openai', 'http://host.docker.internal:11434/v1']
+const endpointNames = ['OpenAI', 'Anthropic', 'OpenRouter', 'Gemini', 'Ollama']
 
 export function ProviderConnections({ small = false, account = false }: { small?: boolean; connectProvider?: Provider['id']; account?: boolean }) {
   const session = useSession()
@@ -23,11 +56,16 @@ export function ProviderConnections({ small = false, account = false }: { small?
 
 export function ConnectionSettings() {
   const { transcriptionProvider, transcriptionHost, transcriptionAllowed } = useLibrary()
-  const [providers, setProviders] = useState<Provider[]>([])
+  const [catalog, setCatalog] = useState<Catalog>({ providers: [] })
+  const { providers } = catalog
+  const personal = providers.filter(p => p.id !== 'shared')
+  const shared = providers.find(p => p.id === 'shared')
+  const priority = initialProvider(catalog)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [activeDialog, setActiveDialog] = useState<Provider['id'] | null>(null)
+  const [preferenceNotice, setPreferenceNotice] = useState('')
+  const [activeDialog, setActiveDialog] = useState<PersonalProvider['id'] | null>(null)
   const [baseUrl, setBaseUrl] = useState(endpoints[0])
   const [workspace, setWorkspace] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -35,8 +73,8 @@ export function ConnectionSettings() {
   const [password, setPassword] = useState('')
   const [reauth, setReauth] = useState(false)
   const pending = useRef<(() => Promise<void>) | null>(null)
-  const load = () => api<{ providers: Provider[] }>('/providers')
-    .then(result => setProviders(result.providers))
+  const load = () => api<Catalog>('/providers')
+    .then(setCatalog)
     .catch(error => setError(error.message))
   useEffect(() => {
     void load()
@@ -44,7 +82,7 @@ export function ConnectionSettings() {
     const timer = window.setInterval(load, 4000)
     return () => window.clearInterval(timer)
   }, [activeDialog])
-  const codex = providers.find(provider => provider.id === 'codex')
+  const codex = personal.find(provider => provider.id === 'codex')
   useEffect(() => {
     if (activeDialog === 'codex' && codex?.connected) {
       setActiveDialog(null); setNotice('Codex подключён.')
@@ -54,7 +92,7 @@ export function ConnectionSettings() {
   const closeDialog = () => {
     setActiveDialog(null); setApiKey(''); setCopied(false); setError('')
   }
-  const action = async (provider: ProviderId, command: 'key' | 'connect' | 'disconnect', key?: string) => {
+  const action = async (provider: PersonalProvider['id'], command: 'key' | 'connect' | 'disconnect', key?: string) => {
     setBusy(provider); setError(''); setNotice('')
     try {
       await api(`/providers/${provider}/${command}`, { method: 'POST', body: JSON.stringify(command === 'key' ? { apiKey: key ?? '', baseUrl: provider === 'claude' ? endpoints[1] : baseUrl.trim(), workspace: provider === 'claude' ? '' : workspace.trim() } : {}) })
@@ -66,18 +104,27 @@ export function ConnectionSettings() {
       else setError((error as Error).message)
     } finally { setBusy('') }
   }
-  const openConnection = (provider: Provider) => {
+  const openConnection = (provider: PersonalProvider) => {
     setError(''); setNotice(''); setApiKey(''); setBaseUrl(provider.baseUrl || endpoints[0]); setWorkspace(''); setActiveDialog(provider.id)
     if (provider.id === 'codex' && !['starting', 'waiting'].includes(provider.login.status)) void action('codex', 'connect')
   }
   const refreshModels = async () => {
     setBusy('refresh'); setError(''); setNotice('')
     try {
-      const result = await api<{ providers: Provider[] }>('/providers?refresh=true')
-      setProviders(result.providers)
-      const catalogError = result.providers.find(provider => provider.id === 'openai')?.catalogError
+      const result = await api<Catalog>('/providers?refresh=true')
+      setCatalog(result)
+      const catalogError = result.providers.find((provider): provider is PersonalProvider => provider.id === 'openai')?.catalogError
       if (catalogError) setError(catalogError)
       else setNotice('Список моделей обновлён.')
+    } catch (error) { setError((error as Error).message) }
+    finally { setBusy('') }
+  }
+  const savePreference = async (provider: ProviderId) => {
+    setBusy('preference'); setError(''); setNotice(''); setPreferenceNotice('')
+    try {
+      await api('/providers/preference', { method: 'PUT', body: JSON.stringify({ provider }) })
+      setCatalog(current => ({ ...current, preferredProvider: provider }))
+      setPreferenceNotice('Выбор по умолчанию сохранён.')
     } catch (error) { setError((error as Error).message) }
     finally { setBusy('') }
   }
@@ -95,7 +142,26 @@ export function ConnectionSettings() {
     <TranscriptionNotice transcriptionProvider={transcriptionProvider} transcriptionHost={transcriptionHost} transcriptionAllowed={transcriptionAllowed}/>
     <div className="provider-connections">
       {!providers.length && !error && <p role="status" className="field-hint">Проверяем подключения…</p>}
-      {providers.map(provider => <div key={provider.id} className="provider-row">
+      {providers.length > 0 && <>
+        {(shared || catalog.preferredProvider || personal.some(p => p.connected)) ? <div className="provider-priority">
+          <label className="field-label" htmlFor="preferred-provider">Провайдер по умолчанию</label>
+          <select id="preferred-provider" disabled={!!busy} value={priority} onChange={event => void savePreference(event.target.value as ProviderId)}>
+            {priority === 'shared' && !shared && <option value="shared" disabled>Общая модель · недоступна</option>}
+            {providers.map(item => <option key={item.id} value={item.id} disabled={!item.connected && item.id !== 'shared'}>
+              {item.name}{item.connected ? '' : item.id === 'shared' ? ' · недоступна' : ' · не подключён'}
+            </option>)}
+          </select>
+          <p className="field-hint">Для отдельного конспекта можно выбрать другое подключение. Автоматического переключения нет.</p>
+          {preferenceNotice && <p className="auth-notice" role="status">{preferenceNotice}</p>}
+        </div> : <p className="field-hint">Для генерации конспектов подключите Codex, Claude Code или свой API.</p>}
+        {shared && <div className="provider-row shared-provider">
+          <div className="provider-heading"><strong>{shared.name}</strong>
+            <span role="status" className={shared.connected ? 'provider-connected' : ''}>{shared.connected ? 'Бесплатно' : 'Недоступна'}</span>
+          </div>
+          <div className="provider-description"><SharedDetails provider={shared}/></div>
+        </div>}
+      </>}
+      {personal.map(provider => <div key={provider.id} className="provider-row">
         <div className="provider-heading">
           <strong>{provider.name}</strong>
           <span role="status" className={provider.connected ? 'provider-connected' : ''}>
@@ -103,7 +169,7 @@ export function ConnectionSettings() {
           </span>
         </div>
         <p className="provider-description">{provider.id === 'codex' ? 'Аккаунт ChatGPT' : provider.id === 'claude' ? (provider.managedBy ? 'Использует ключ из «Свой API»' : 'Ключ Anthropic API') : provider.baseUrl || 'OpenAI, Claude, Gemini или локальная модель'}</p>
-        {provider.managedBy ? <Button size="sm" variant="ghost" onClick={() => { const owner = providers.find(p => p.id === provider.managedBy); if (owner) openConnection(owner) }}>Настроить ключ</Button> : provider.connected
+        {provider.managedBy ? <Button size="sm" variant="ghost" onClick={() => { const owner = personal.find(p => p.id === provider.managedBy); if (owner) openConnection(owner) }}>Настроить ключ</Button> : provider.connected
           ? <div className="provider-actions">{provider.id === 'openai' && <><Button size="sm" variant="outline" disabled={!!busy} onClick={() => openConnection(provider)}>Изменить</Button><Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void refreshModels()}>{busy === 'refresh' ? 'Обновляем…' : 'Обновить модели'}</Button></>}<Button size="sm" variant="ghost" disabled={!!busy} onClick={() => { if (window.confirm(`Отключить ${provider.id === 'openai' ? 'API' : provider.name}?`)) void action(provider.id, 'disconnect') }}>Отключить</Button></div>
           : <Button size="sm" variant="outline" disabled={!!busy || provider.login.status === 'unavailable'} onClick={() => openConnection(provider)} aria-label={provider.id === 'openai' ? 'Подключить API' : `Подключить ${provider.name}`}>
             {provider.id === 'codex' && waiting ? 'Продолжить вход' : 'Подключить'}
@@ -147,45 +213,94 @@ export function ConnectionSettings() {
   </section>
 }
 
-export function ProviderOptions({ value, onChange, onAvailabilityChange }: { value: GenerationOptions; onChange: (value: GenerationOptions) => void; onAvailabilityChange?: (available: boolean) => void }) {
+export function ProviderOptions({ value, onChange, onRefresh, onAvailabilityChange }: {
+  value: GenerationOptions
+  onRefresh: () => void
+  onChange: (changes: Partial<GenerationOptions>) => void
+  onAvailabilityChange: (available: boolean) => void
+}) {
   const location = useLocation()
-  const [providers, setProviders] = useState<Provider[]>([])
+  const [catalog, setCatalog] = useState<Catalog>()
   const [error, setError] = useState('')
-  useEffect(() => { void api<{ providers: Provider[] }>('/providers').then(result => setProviders(result.providers)).catch(error => setError(error.message)) }, [])
+  useEffect(() => {
+    let active = true
+    void api<Catalog>('/providers').then(result => { if (active) setCatalog(result) })
+      .catch(error => { if (active) setError(error.message) })
+    return () => { active = false }
+  }, [])
+  const providers = catalog?.providers ?? []
+  const preferred = catalog?.preferredProvider ?? null
   const provider = providers.find(item => item.id === value.provider)
   const model = provider?.models.find(item => item.id === value.model)
+  function selectProvider(id: ProviderId) {
+    const next = providers.find(item => item.id === id)
+    onChange({
+      provider: id, model: next?.models[0]?.id ?? '', effort: 'medium', priorityAtSelection: preferred,
+      apiBase: next?.id !== 'shared' ? next?.baseUrl : undefined,
+      sharedTarget: next?.id === 'shared' ? next.sharedTarget : undefined,
+    })
+  }
   useEffect(() => {
-    if (!provider) return
+    if (!catalog) return
+    // Keep an explicit per-draft choice when visiting settings, unless the account preference changed.
+    if (value.priorityAtSelection !== preferred) {
+      const previous = !preferred && value.priorityAtSelection === undefined && value.model && provider?.connected
+      const next = previous ? value.provider : initialProvider(catalog)
+      if (value.provider !== next) selectProvider(next)
+      else onChange({ priorityAtSelection: preferred })
+      return
+    }
+    if (!provider?.connected) return
+    if (provider.id === 'shared') {
+      if (!model || value.sharedTarget !== provider.sharedTarget) selectProvider('shared')
+      return
+    }
     const next = model ?? (!value.model ? provider.models[0] : undefined)
     if (!next) return
     const effort = !next.efforts.length || next.efforts.includes(value.effort) ? value.effort
       : next.efforts.includes('medium') ? 'medium' : next.efforts[0] as GenerationOptions['effort']
     if (value.model !== next.id || value.apiBase !== provider.baseUrl || value.effort !== effort) {
-      onChange({ provider: provider.id, apiBase: provider.baseUrl, model: next.id, effort })
+      onChange({ apiBase: provider.baseUrl, model: next.id, effort })
     }
-  }, [provider, model, value.model, value.apiBase, value.effort, onChange])
-  const manual = provider?.connected && !provider.models.length && provider.id !== 'codex'
-  useEffect(() => { onAvailabilityChange?.(!!provider?.connected && (!!model || (!!manual && !!value.model.trim()))) }, [provider, model, manual, value.model])
+  }, [catalog, provider, model, value, onChange])
+  const manual = provider?.connected && !provider.models.length && provider.id !== 'codex' && provider.id !== 'shared'
+  const ready = !!provider?.connected && value.priorityAtSelection === preferred && (!!model || (!!manual && !!value.model.trim()))
+    && (provider.id !== 'shared' || (!!value.sharedTarget && value.sharedTarget === provider.sharedTarget))
+  useEffect(() => { onAvailabilityChange(ready) }, [ready, onAvailabilityChange])
+  const settingsState = { fromGeneration: true, generationSearch: location.search }
   return <div className="provider-options">
-    <div className="provider-picker"><label className="field-label" htmlFor="generation-provider">Провайдер</label>
-      <select id="generation-provider" value={value.provider} onChange={event => {
-        const next = providers.find(item => item.id === event.target.value)
-        if (next) onChange({ provider: next.id, apiBase: next.baseUrl, model: next.models[0]?.id ?? '', effort: 'medium' })
-      }}>{!provider && <option value={value.provider} disabled>{PROVIDER_NAMES[value.provider]}{providers.length ? ' · недоступен' : ''}</option>}
-      {providers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
-      {provider && !provider.connected && <p className="field-hint"><Link to="/settings#connections" state={{ fromGeneration: true, generationSearch: location.search }}>Подключить в настройках</Link></p>}
-      {provider?.baseUrl && <p className="field-hint">{provider.baseUrl}</p>}
+    <div className="provider-picker">
+      <div className="field-label-row">
+        <label className="field-label" htmlFor="generation-provider">Провайдер</label>
+        {provider?.connected && <Link className="inline-action" to="/settings#connections" state={settingsState}>Настроить подключения</Link>}
+      </div>
+      <select id="generation-provider" disabled={!catalog} value={value.provider}
+        onChange={event => selectProvider(event.target.value as ProviderId)}>
+        {!provider && <option value={value.provider} disabled>{catalog ? PROVIDER_NAMES[value.provider] + ' · недоступно' : 'Проверяем подключения…'}</option>}
+        {providers.map(item => <option key={item.id} value={item.id}>{item.name}{item.id === 'shared' && (item.connected ? ' · бесплатно' : ' · недоступна')}</option>)}
+      </select>
+      {provider?.id === 'shared' && <div className="field-hint">
+        <SharedDetails provider={provider}/>
+        {provider.connected && <p>Провайдер получит расшифровку, инструкции и {model?.supportsImages ? 'страницы PDF' : 'текст PDF'}.</p>}
+      </div>}
+      {catalog && !provider?.connected && <p className="field-hint provider-links">
+        {value.provider === 'shared' && !provider && 'Общая модель недоступна.'}
+        {value.provider !== 'shared' && !providers.some(p => p.connected) && 'Для генерации нужен аккаунт или API-ключ.'}
+        <Link className="inline-action" to="/settings#connections" state={settingsState}>Подключить в настройках</Link>
+        {value.provider === 'shared' && <button type="button" className="inline-action" onClick={onRefresh}>Обновить статус</button>}
+      </p>}
+      {provider?.id !== 'shared' && provider?.baseUrl && <p className="field-hint">{provider.baseUrl}</p>}
     </div>
-    {provider?.connected && <div className="provider-model-effort"><div><label className="field-label" htmlFor="generation-model">Модель</label>
-      {manual ? <input id="generation-model" maxLength={180} value={value.model} placeholder="Идентификатор модели" onChange={event => onChange({ ...value, apiBase: provider.baseUrl, model: event.target.value })} /> :
+    {provider?.connected && provider.id !== 'shared' && <div className="provider-model-effort"><div><label className="field-label" htmlFor="generation-model">Модель</label>
+      {manual ? <input id="generation-model" maxLength={180} value={value.model} placeholder="Идентификатор модели" onChange={event => onChange({ apiBase: provider.baseUrl, model: event.target.value })} /> :
       <select id="generation-model" value={value.model} onChange={event => {
         const next = provider.models.find(item => item.id === event.target.value)
-        if (next) onChange({ ...value, model: next.id, effort: next.efforts.includes(value.effort) ? value.effort : (next.efforts[0] as GenerationOptions['effort']) || 'medium' })
+        if (next) onChange({ model: next.id, effort: next.efforts.includes(value.effort) ? value.effort : (next.efforts[0] as GenerationOptions['effort']) || 'medium' })
       }}>{value.model && !model && <option value={value.model} disabled>{value.model} · нет в списке</option>}
         {provider.models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
       {!manual && value.model && !model && <p className="field-hint">Сохранённая модель недоступна. Выберите модель из списка.</p>}
       {provider.catalogError && <p className="field-hint">{provider.catalogError} {manual && 'Введите идентификатор вручную.'}</p>}</div>
-      {!!model?.efforts.length && <div><label className="field-label" htmlFor="generation-effort">Глубина рассуждения</label><select id="generation-effort" value={value.effort} onChange={event => onChange({ ...value, effort: event.target.value as GenerationOptions['effort'] })}>{model.efforts.map(effort => <option key={effort} value={effort}>{{low:'Низкая',medium:'Средняя',high:'Высокая',xhigh:'Максимальная'}[effort]}</option>)}</select></div>}</div>}
-    {error && <p role="alert" className="field-error">{error}</p>}
+      {!!model?.efforts.length && <div><label className="field-label" htmlFor="generation-effort">Глубина рассуждения</label><select id="generation-effort" value={value.effort} onChange={event => onChange({ effort: event.target.value as GenerationOptions['effort'] })}>{model.efforts.map(effort => <option key={effort} value={effort}>{{low:'Низкая',medium:'Средняя',high:'Высокая',xhigh:'Максимальная'}[effort]}</option>)}</select></div>}</div>}
+    {error && <p role="alert" className="field-error">{error} <button type="button" className="inline-action" onClick={onRefresh}>Повторить</button></p>}
   </div>
 }

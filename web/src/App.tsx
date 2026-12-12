@@ -544,7 +544,7 @@ function QueuePage({ state, startNew }: { state: AppState; startNew: () => void 
         const blockingCliJob = job.status === 'waiting_generation' && state.jobs.find(other =>
           other.id !== job.id && other.createdBy === job.createdBy && other.mode === 'real'
           && (other.status === 'preparing' || other.status === 'generating')
-          && (job.provider !== 'openai' || other.provider !== 'openai'))
+          && (!['openai', 'shared'].includes(job.provider ?? '') || !['openai', 'shared'].includes(other.provider ?? '')))
         return <Fragment key={job.id}><div className={`job-item ${expanded ? 'selected' : ''}`}>
           <div className="job-content">
             <button className="job-title" aria-expanded={expanded} aria-controls={'stages-' + job.id} onClick={toggle}><ChevronRight size={15}/>{job.title}</button>
@@ -559,6 +559,7 @@ function QueuePage({ state, startNew }: { state: AppState; startNew: () => void 
               <Button asChild size="sm" variant="outline"><a href={'/api/jobs/' + job.id + '/result.md'} download>Скачать Markdown</a></Button>
               <Button size="sm" onClick={() => void library.saveResult(job.id).catch(library.reportError)}>Сохранить без генерации</Button>
             </>}
+            {ownsJob && job.status === 'failed' && job.provider === 'shared' && !pending && <Button asChild size="sm" variant="ghost"><Link to="/settings#connections">Настроить подключения</Link></Button>}
             {canRetry && <RetryJob job={job} state={state}/>}
             {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}>{canRetry || job.noteId ? 'Создать по расшифровке' : 'Создать конспект'}</Link></Button>}
             {job.status === 'failed' && !pending && !canRetry && !canReuse && job.mode === 'real' && ownsJob && canWrite && <Button asChild size="sm" variant="outline"><Link to={'/new?course=' + job.courseId + (job.category ? '&folder=' + encodeURIComponent(job.category) : '')}>Новое задание</Link></Button>}
@@ -589,7 +590,7 @@ function RetryJob({ job, state }: { job: Job; state: AppState }) {
   }
   return <div className="job-retry">
     {transcribes && <TranscriptionNotice transcriptionProvider={state.transcriptionProvider} transcriptionHost={state.transcriptionHost} transcriptionAllowed={state.transcriptionAllowed} retry={job.failedStage === 'transcribing'}/>}
-    {job.mode === 'real' && (job.failedStage === 'generating' || job.failedStage === 'preparing') && <p className="field-hint">Повтор заново отправит материалы модели. Часть слайдов уже могла быть обработана. Если провайдер тарифицирует запросы, ранее обработанные фрагменты могут быть оплачены повторно.</p>}
+    {job.provider === 'shared' ? <p className="field-hint">Повтор использует ещё одну бесплатную попытку.</p> : job.mode === 'real' && (job.failedStage === 'generating' || job.failedStage === 'preparing') && <p className="field-hint">Повтор заново отправит материалы модели. Часть слайдов уже могла быть обработана. Если провайдер тарифицирует запросы, ранее обработанные фрагменты могут быть оплачены повторно.</p>}
     {job.retryNeedsVideo && <>
       <p className="field-hint">Для повтора выберите исходное видео. Параметры задания{job.pdfName ? ' и презентация' : ''} сохранятся.</p>
       <input hidden ref={input} type="file" accept=".mp4,.mkv,.mov,.webm" aria-label="Исходное видео для повтора" onChange={event => {

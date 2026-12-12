@@ -24,6 +24,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 
+from . import shared
 from .config import Settings
 from .note_quota import NoteUsage
 from .generated_notes import save_generated_note
@@ -33,7 +34,7 @@ from .media import (MAX_TRANSCRIPT_BYTES, Upload, discard_job_video,
                     index_matching_legacy_uploads, media_result, register_upload, regular_upload,
                     remove_asset, storage_usage, transcript_file, upload_charge, queue_file_cleanup)
 from .note_export import filename as export_filename, localized_markdown, open_asset_fd, stream_archive
-from .providers import CATALOG, MAX_NOTE_CHARS, PROVIDERS, ProviderId, valid_api_key, valid_options
+from .providers import CATALOG, MAX_NOTE_CHARS, PROVIDERS, GenerationProviderId, ProviderId, valid_api_key, valid_options
 from .auth import install_auth, public_user, email_address, throttle, consume_limit, PasswordInput, password_matches
 from .request_limits import RequestBodyLimits, TRANSCRIPTION_DENIED
 
@@ -71,6 +72,10 @@ class NoteRestore(BaseModel):
     revision: int = Field(ge=1)
 
 
+class ProviderPreference(BaseModel):
+    provider: GenerationProviderId
+
+
 class JobInput(BaseModel):
     category: str = Field(default="", max_length=250)
     courseId: str
@@ -84,7 +89,8 @@ class JobInput(BaseModel):
     instructions: str = Field(default='', max_length=4000)
     mode: Literal['mock', 'real'] = 'real'
     language: Literal['ru', 'en', 'auto'] = 'ru'
-    provider: ProviderId = 'codex'
+    provider: GenerationProviderId = 'codex'
+    sharedTarget: str | None = Field(default=None, max_length=64)
     model: str = Field(default='', max_length=180)
     apiBase: str | None = Field(default=None, max_length=500)
     reuseJobId: str | None = Field(default=None, max_length=36)
@@ -92,6 +98,8 @@ class JobInput(BaseModel):
 
     @model_validator(mode='after')
     def options(self):
+        if self.provider == 'shared' and (self.apiBase is not None or self.effort != 'medium' or self.mode != 'real'):
+            raise ValueError('Invalid shared model options')
         if self.model and not valid_options(self.provider, self.model, self.effort):
             raise ValueError('Unsupported model or effort')
         return self
@@ -242,7 +250,7 @@ def create_app(settings: Settings | None = None):
                      and row['error_code'] not in ('API_CHANGED', 'INVALID_MODEL', 'NOTE_QUOTA_RESULT'))
         result['retryNeedsVideo'] = retryable and retry_needs_video(result)
         result['canRetry'] = retryable and not result['retryNeedsVideo']
-        for internal in ('apiBase', 'sourceSha256', 'temporaryVideo', 'videoArchive', 'videoArchiveError',
+        for internal in ('apiBase', 'sharedTarget', 'sourceSha256', 'temporaryVideo', 'videoArchive', 'videoArchiveError',
                          'sttDestination', 'archiveSttProvider', 'archiveSttDestination', 'archiveExistingOnly'):
             result.pop(internal, None)
         if row['status'] == 'transcribing' and result.get('mode') == 'real':
@@ -308,11 +316,23 @@ def create_app(settings: Settings | None = None):
             throttle(settings, 'providers-refresh:' + user_id, 6, 60)
         from .worker import JobError, rpc
         try:
-            return rpc(settings, settings.provider_url(user_id), '/providers/status', {'userId': user_id, **({'refresh': True} if refresh else {})}, timeout=35)
+            status = rpc(settings, settings.provider_url(user_id), '/providers/status', {'userId': user_id, **({'refresh': True} if refresh else {})}, timeout=35)
         except JobError as error:
             if refresh:
                 raise HTTPException(409 if error.code == 'CATALOG_BUSY' else 503, error.message) from None
-            return {'providers': [{**p, 'connected': False, 'login': {'status': 'unavailable'}} for p in CATALOG]}
+            status = {'providers': [{**p, 'connected': False, 'login': {'status': 'unavailable'}} for p in CATALOG]}
+        with connect(settings) as db:
+            db.execute('BEGIN')
+            preferred = db.execute('SELECT provider FROM provider_preferences WHERE user_id=?', (user_id,)).fetchone()
+            entries = [shared.availability(db, user_id, p) if p['id'] == 'shared' else p for p in status['providers']]
+        return {'providers': entries, 'preferredProvider': preferred['provider'] if preferred else None}
+
+    @app.put('/api/providers/preference')
+    def prefer_provider(body: ProviderPreference, user_id=Depends(user)):
+        with connect(settings) as db:
+            db.execute('''INSERT INTO provider_preferences(user_id,provider) VALUES (?,?)
+                ON CONFLICT(user_id) DO UPDATE SET provider=excluded.provider''', (user_id, body.provider))
+        return {'preferredProvider': body.provider}
 
     @app.post('/api/providers/{provider}/{action}')
     @account_action
@@ -1483,13 +1503,20 @@ def create_app(settings: Settings | None = None):
             raise HTTPException(507, {'code': 'NOTE_QUOTA', 'message': 'Лимит заметок владельца категории исчерпан. Удалите ненужные заметки.'})
 
     @app.get('/api/courses/{course_id}/generation-capacity')
-    def generation_capacity(course_id: str, key: UUID4 | None = None, user_id=Depends(user)):
+    def generation_capacity(course_id: str, key: UUID4 | None = None, provider: GenerationProviderId | None = None,
+                            sharedTarget: str | None = None, user_id=Depends(user)):
         with connect(settings) as db:
             access(db, course_id, user_id, write=True)
             if key and previous_submission(db, user_id, key):
                 return {'available': True}
             check_note_quota(db, course_id)
             check_job_capacity(db, user_id)
+        if provider == 'shared':
+            item = shared.check(settings, user_id, target=sharedTarget)
+            with connect(settings) as db:
+                current = shared.availability(db, user_id, item)
+            if not current['connected']:
+                shared.unavailable(current)
         return {'available': True}
 
     def previous_submission(db, user_id, key):
@@ -1517,7 +1544,8 @@ def create_app(settings: Settings | None = None):
             raise HTTPException(422, 'Проверьте параметры задания.')
         if not body.title.strip():
             raise HTTPException(422, 'Введите название конспекта.')
-        request_parameters = body.model_dump_json()  # Capture the user's selection before resolving model defaults.
+        # Preserve existing submission signatures for personal providers.
+        request_parameters = body.model_dump_json(exclude={'sharedTarget'} if body.provider != 'shared' else None)
         files = [file for file in (video, pdf) if file is not None]
 
         def signature(digests):
@@ -1558,14 +1586,17 @@ def create_app(settings: Settings | None = None):
         elif not video:
             raise HTTPException(422, 'Повторно выберите видеофайл для загрузки.')
         if body.mode == 'real':
-            from .worker import JobError, rpc
-            try:
-                status = await run_in_threadpool(rpc, settings, settings.provider_url(user_id), '/providers/status', {'userId': user_id}, timeout=25)
-            except JobError:
-                raise HTTPException(503, {'field': 'provider', 'message': 'Сервис подключения недоступен. Повторите попытку после запуска приложения.'}) from None
-            selected = next((p for p in status.get('providers', []) if p['id'] == body.provider and p['connected']), None)
-            if not selected:
-                raise HTTPException(422, {'field': 'provider', 'message': f'Подключите {"API" if body.provider == "openai" else PROVIDERS[body.provider]["name"]} перед созданием конспекта.'})
+            if body.provider == 'shared':
+                selected = await run_in_threadpool(shared.check, settings, user_id, target=body.sharedTarget, model=body.model)
+            else:
+                from .worker import JobError, rpc
+                try:
+                    status = await run_in_threadpool(rpc, settings, settings.provider_url(user_id), '/providers/status', {'userId': user_id}, timeout=25)
+                except JobError:
+                    raise HTTPException(503, {'field': 'provider', 'message': 'Сервис подключения недоступен. Повторите попытку после запуска приложения.'}) from None
+                selected = next((p for p in status.get('providers', []) if p['id'] == body.provider and p['connected']), None)
+                if not selected:
+                    raise HTTPException(422, {'field': 'provider', 'message': f'Подключите {"API" if body.provider == "openai" else PROVIDERS[body.provider]["name"]} в настройках перед созданием конспекта.'})
             if body.provider == 'openai' and body.apiBase and body.apiBase != selected.get('baseUrl'):
                 raise HTTPException(409, {'field': 'provider', 'message': 'Адрес подключения изменился. Откройте форму заново и подтвердите адрес.'})
             options = selected.get('models', [])
@@ -1583,6 +1614,8 @@ def create_app(settings: Settings | None = None):
         try:
             payload = body.model_dump()
             payload.pop('reuseJobId', None)
+            if body.provider != 'shared':
+                payload.pop('sharedTarget', None)
             if body.mode == 'real':
                 payload['effortApplied'] = bool(model and model.get('efforts') and body.provider != 'claude')
                 payload['supportsImages'] = bool(model and model.get('supportsImages'))
@@ -1621,6 +1654,8 @@ def create_app(settings: Settings | None = None):
                 check_quota(db, user_id, body.courseId, uploads=assets[-1:] if pdf else (),
                             temporary=assets[0].size if payload.get('temporaryVideo') else 0)
                 consume_limit(db, 'jobs-day:' + user_id, 30, 86400)
+                if body.provider == 'shared':
+                    shared.availability(db, user_id, selected, reserve=True)
                 for item in assets:
                     path = save_upload(db, body.courseId, None, job_id, item, user_id)
                     payload['pdfPath' if item.mime == 'application/pdf' else 'videoPath'] = Path(path).name
@@ -1727,15 +1762,20 @@ def create_app(settings: Settings | None = None):
     async def retry_job(job_id: str, video: UploadFile | None = File(default=None),
                         target: str = Header('local', alias='X-LectureVault-STT'), user_id=Depends(user), leases=Depends(upload_leases)):
         item = None
+        with connect(settings) as db:
+            previous, _ = check_retry(db, job_id, user_id, target, uploading=video is not None)
+        if previous.get('provider') == 'shared':
+            selected = await run_in_threadpool(shared.check, settings, user_id, target=previous.get('sharedTarget'),
+                                               model=previous.get('model', ''))
         if video is not None:
-            with connect(settings) as db:
-                check_retry(db, job_id, user_id, target, uploading=True)
             item = await store_file(video, settings.jobs / job_id, settings.max_video, 'video', leases)
         try:
             with connect(settings) as db:
                 db.execute('BEGIN IMMEDIATE')
                 job, recipient = check_retry(db, job_id, user_id, target, uploading=item is not None)
                 consume_limit(db, 'jobs-day:' + user_id, 30, 86400)
+                if job.get('provider') == 'shared':
+                    shared.availability(db, user_id, selected, reserve=True)
                 if job.get('mode') != 'mock':
                     db.execute("UPDATE jobs SET payload=json_set(payload,'$.sttProvider',?,'$.sttDestination',?) WHERE id=?",
                                (*recipient, job_id))
