@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { test, expect, headers, password, signIn, createCourse, capture, createAccount, emailLink } from './fixtures'
 
-test('registration and email verification → empty account → manual Note without an AI connection', async ({ page }) => {
+test('registration and email verification → empty account → manual Note without an AI connection', { tag: '@smoke' }, async ({ page }) => {
   const email = `signup-${Date.now()}@example.com`
   await page.goto('/register')
   await page.getByLabel('Имя', { exact: true }).fill('Новый пользователь')
@@ -85,7 +85,9 @@ test('registration and email verification → empty account → manual Note with
 
   await page.getByRole('link', { name: 'Чтение', exact: true }).click()
   await expect(page.locator('.quartz-reader table')).toBeVisible()
-  await page.reload(); await expect(page.locator('.quartz-reader .katex').first()).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.quartz-reader .katex').first()).toBeVisible()
+  await expect(page.locator('.quartz-reader article')).toContainText('Быстрый черновик перед переходом.')
   for (const width of [1440, 768, 390]) {
     await page.setViewportSize({ width, height: width === 1440 ? 1000 : 844 }); await capture(page, `reader-${width}`)
   }

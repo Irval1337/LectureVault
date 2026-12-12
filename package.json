@@ -12,6 +12,7 @@
     "preview": "npm run preview --workspace web --",
     "test": "vitest run",
     "test:e2e": "python3 tests/run_e2e.py",
+    "test:smoke": "python3 tests/run_e2e.py --grep @smoke --timeout 90000",
     "test:api": ".venv/bin/python -m pytest tests -q"
   },
   "overrides": {

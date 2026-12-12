@@ -1,9 +1,12 @@
 import hashlib
 import json
+import smtplib
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import mailer
 from backend.api import create_app
 from backend.config import Settings
 from backend.db import connect, now
@@ -136,7 +139,6 @@ def test_durable_mail_delivery_uses_canonical_url_and_clears_secret(tmp_path, mo
     settings = settings_at(tmp_path); settings.verify_email = True
     with TestClient(create_app(settings), headers=HEADERS) as c:
         register_pending(c)
-    from backend import mailer
     calls = []
     monkeypatch.setattr(mailer, 'send', lambda configuration, row: calls.append(json.loads(cipher(configuration).decrypt(row['payload'].encode()))))
     assert deliver_one(settings) and len(calls) == 1
@@ -144,6 +146,52 @@ def test_durable_mail_delivery_uses_canonical_url_and_clears_secret(tmp_path, mo
     with connect(settings) as db:
         row = db.execute('SELECT * FROM mail_outbox').fetchone()
         assert row['sent_at'] and row['payload'] == ''
+
+
+def test_mailer_retries_temporary_failures_only_when_due(tmp_path, monkeypatch, caplog):
+    settings = settings_at(tmp_path)
+    settings.verify_email = True
+    with TestClient(create_app(settings), headers=HEADERS) as c:
+        register_pending(c)
+
+    stamp = now()
+    monkeypatch.setattr(mailer, 'now', lambda: stamp)
+    send = Mock(side_effect=[OSError('SMTP offline'), smtplib.SMTPDataError(451, b'person@example.com'), None])
+    monkeypatch.setattr(mailer, 'send', send)
+    for attempt, delay in [(1, 4000), (2, 8000)]:
+        assert deliver_one(settings)
+        with connect(settings) as db:
+            row = db.execute('SELECT * FROM mail_outbox').fetchone()
+            assert row['attempts'] == attempt and row['next_attempt'] == stamp + delay
+            assert row['claimed_at'] is None and row['sent_at'] is None and row['payload']
+        stamp += delay - 1
+        assert not deliver_one(settings)
+        stamp += 1
+
+    assert deliver_one(settings)
+    assert send.call_count == 3 and not deliver_one(settings)
+    with connect(settings) as db:
+        row = db.execute('SELECT * FROM mail_outbox').fetchone()
+        assert row['sent_at'] == stamp and row['claimed_at'] is None and row['payload'] == ''
+    assert 'person@example.com' not in caplog.text
+
+
+def test_mailer_clears_smtp_554_rejection_without_retry(tmp_path, monkeypatch, caplog):
+    settings = settings_at(tmp_path)
+    settings.verify_email = True
+    with TestClient(create_app(settings), headers=HEADERS) as c:
+        register_pending(c)
+
+    send = Mock(side_effect=smtplib.SMTPDataError(554, b'blocked person@example.com'))
+    monkeypatch.setattr(mailer, 'send', send)
+    assert deliver_one(settings)
+    with connect(settings) as db:
+        row = db.execute('SELECT * FROM mail_outbox').fetchone()
+        assert row['attempts'] == 8 and row['claimed_at'] is None
+        assert row['sent_at'] is None and row['payload'] == ''
+    assert not deliver_one(settings)
+    send.assert_called_once()
+    assert 'smtp_rejected code=554' in caplog.text and 'person@example.com' not in caplog.text
 
 
 def test_interrupted_account_erasure_can_be_retried_after_restart(tmp_path):
@@ -159,7 +207,6 @@ def test_interrupted_account_erasure_can_be_retried_after_restart(tmp_path):
 
 
 def test_mailer_drops_invalid_links_and_clears_failed_payloads(tmp_path, monkeypatch):
-    from backend import mailer
     settings = settings_at(tmp_path)
     settings.verify_email = True
     with TestClient(create_app(settings), headers=HEADERS) as c:

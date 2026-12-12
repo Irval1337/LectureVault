@@ -1,6 +1,6 @@
 import { test, expect, headers, signIn, createCourse, capture } from './fixtures'
 
-test('real users: owner adds by email, viewer is read-only, editor conflicts preserve drafts, revocation works', async ({ browser, accounts }) => {
+test('real users: owner adds by email, viewer is read-only, editor conflicts preserve drafts, revocation works', { tag: '@smoke' }, async ({ browser, accounts }) => {
   const aContext = await browser.newContext({ baseURL: process.env.TEST_BASE_URL })
   const bContext = await browser.newContext({ baseURL: process.env.TEST_BASE_URL })
   const a = await aContext.newPage(); const b = await bContext.newPage()

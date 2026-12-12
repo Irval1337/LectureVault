@@ -1,23 +1,65 @@
-name: Build and publish LectureVault
+name: Test, build and publish LectureVault
 on:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
-  packages: write
 concurrency:
-  group: lecturevault-main
+  group: lecturevault-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  publish:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: npm ci --no-audit --no-fund
+      - name: Frontend tests (Vitest)
+        run: npm test
+      - name: Backend tests (pytest)
+        run: |
+          python -m pip install -r backend/requirements-dev.txt
+          python -m pytest -q tests
+      - name: Browser smoke tests (Playwright)
+        if: github.ref != 'refs/heads/main'
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:smoke
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Playwright and Chromium
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
       - name: Build four images
         shell: bash
         run: |
@@ -35,6 +77,8 @@ jobs:
           build_image media -f deploy/Dockerfile.api --target media-local
           build_image providers -f deploy/Dockerfile.providers
           build_image web -f deploy/Dockerfile.web
+      - name: Smoke test the release images (Playwright)
+        run: npm run test:smoke -- --images "$IMAGE" "$GITHUB_SHA"
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io

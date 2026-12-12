@@ -16,6 +16,7 @@ from .config import Settings
 from .db import auth_cipher as cipher, connect, now, uid
 
 log = logging.getLogger('lecturevault.mailer')
+MAX_ATTEMPTS = 8
 
 
 def enqueue(settings, db, recipient, purpose, token=''):
@@ -125,30 +126,37 @@ def deliver_one(settings):
     with connect(settings) as db:
         db.execute('BEGIN IMMEDIATE')
         cutoff = now() - 7 * 86400_000
-        db.execute('DELETE FROM mail_outbox WHERE sent_at<? OR (attempts>=8 AND created_at<?)', (cutoff, cutoff))
-        db.execute("UPDATE mail_outbox SET payload='' WHERE attempts>=8 AND payload!=''")
+        db.execute('DELETE FROM mail_outbox WHERE sent_at<? OR (attempts>=? AND created_at<?)',
+                   (cutoff, MAX_ATTEMPTS, cutoff))
+        db.execute("UPDATE mail_outbox SET payload='' WHERE attempts>=? AND payload!=''", (MAX_ATTEMPTS,))
         db.execute('UPDATE mail_outbox SET claimed_at=NULL WHERE claimed_at<?', (now() - 120_000,))
-        row = db.execute('SELECT * FROM mail_outbox WHERE sent_at IS NULL AND attempts<8 AND claimed_at IS NULL AND next_attempt<=? ORDER BY created_at LIMIT 1', (now(),)).fetchone()
+        row = db.execute('''SELECT * FROM mail_outbox WHERE sent_at IS NULL AND attempts<?
+                            AND claimed_at IS NULL AND next_attempt<=? ORDER BY created_at LIMIT 1''',
+                         (MAX_ATTEMPTS, now())).fetchone()
         if not row:
             return False
         db.execute('UPDATE mail_outbox SET claimed_at=? WHERE id=?', (now(), row['id']))
     try:
         if send(settings, row) is False:
             return True
+    except Exception as exc:
+        # SMTP replies may contain addresses or one-time links. Log only the failure category.
+        rejected = isinstance(exc, smtplib.SMTPDataError) and exc.smtp_code == 554
+        attempts = MAX_ATTEMPTS if rejected else row['attempts'] + 1
+        exhausted = attempts >= MAX_ATTEMPTS
+        retry_at = 0 if exhausted else now() + min(300, 2 ** (attempts + 1)) * 1000
+        with connect(settings) as db:
+            db.execute("""UPDATE mail_outbox SET attempts=?, next_attempt=?, claimed_at=NULL,
+                          payload=CASE WHEN ? THEN '' ELSE payload END WHERE id=?""",
+                       (attempts, retry_at, exhausted, row['id']))
+        if rejected:
+            log.warning('message=%s smtp_rejected code=554', row['id'])
+        else:
+            log.warning('message=%s delivery_failed attempts=%s', row['id'], attempts)
+    else:
         with connect(settings) as db:
             db.execute("UPDATE mail_outbox SET sent_at=?,payload='',claimed_at=NULL WHERE id=?", (now(), row['id']))
         log.info('message=%s delivered', row['id'])
-    except Exception as exc:
-        if isinstance(exc, smtplib.SMTPDataError) and exc.smtp_code == 554:
-            with connect(settings) as db:
-                db.execute(
-                    """UPDATE mail_outbox
-                    SET attempts=8, payload='', claimed_at=NULL
-                    WHERE id=?""",
-                    (row['id'],)
-                )
-            log.warning('message=%s smtp_rejected code=554', row['id'])
-            return True
     return True
 
 

@@ -117,19 +117,26 @@ FFmpeg извлекает звук, Poppler извлекает текст и н�
 
 ## Проверки
 
+Для запуска с нуля нужны Node.js 24 и Python 3.12. Браузерные тесты также используют Docker Compose из раздела «Локальный запуск».
+
 ```bash
+npm ci
 npm test
 npm run build
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements-dev.txt
 npm run test:api
-npm run test:e2e
-.venv/bin/python tests/run_https.py
+npx playwright install --with-deps chromium
+npm run test:smoke
 ```
 
-Browser-приёмка создаёт отдельный Compose project и удаляет только его временные volumes/images: реальные регистрации/SMTP-подтверждения, ручные заметки, роли, конфликты, очередь через test-only адаптер, импорт, мобильный ридер, настройки. Снимки1440×1000/768/390×844 и traces — в игнорируемом `test-results/`. Нужен Chromium (`npx playwright install chromium` или `CHROMIUM_PATH`). `TEST_BASE_URL` использовать только с выделенным тестовым экземпляром: сценарии создают и удаляют собственные данные.
+**Smoke-тесты** запускают два сценария Playwright с меткой `@smoke`. Первый проверяет регистрацию, подтверждение email через Mailpit и сохранение ручной заметки после перезагрузки. Второй проверяет, что другой аккаунт получает доступ только после приглашения и теряет его после отзыва прав. Ключи моделей и внешняя почта не нужны.
 
-HTTPS-приёмка использует production overlay, Caddy с **локальным тестовым сертификатом**, SMTP AUTH+STARTTLS с проверкой тестового CA, Secure/HttpOnly/__Host cookie, регистрацию и сохранение. Не меняет host trust store и не отправляет настоящих писем; это не проверка публичного ACME/DNS и внешней доставляемости. Платные AI-запросы автоматически не запускаются.
+Для полного набора браузерных тестов выполните `npm run test:e2e`. Оба режима поднимают отдельный проект Compose и удаляют его временные ресурсы. Снимки и трассировки остаются в `test-results/`. Задавайте `TEST_BASE_URL` только для выделенного тестового экземпляра с Mailpit, поскольку сценарии создают и удаляют данные.
+
+Для проверки HTTPS выполните `.venv/bin/python tests/run_https.py`. Тест использует production-конфигурацию, Caddy с локальным сертификатом и SMTP AUTH+STARTTLS. Он проверяет защищённую сессию, регистрацию и сохранение данных. Доставку писем и сертификат публичного сайта проверяйте отдельно.
+
+**CI/CD.** [GitHub Actions](https://github.com/Irval1337/LectureVault/actions/workflows/deploy.yml) запускает Vitest, pytest и Playwright для pull request в `main` и при обновлении `main`. В основной ветке после модульных тестов собираются четыре Docker-образа. Playwright проверяет эти же образы в изолированном окружении. Только после успеха всех проверок [workflow](.github/workflows/deploy.yml) публикует образы с SHA коммита в GHCR и последним обновляет тег `latest` для VPS.
 
 Редактор загружается при первом открытии. Production-сборка предупреждает о размере его JavaScript-файла.
 

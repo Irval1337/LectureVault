@@ -1,4 +1,6 @@
 """Run browser acceptance against a disposable Compose project, never user volumes."""
+import argparse
+from collections import deque
 import hashlib
 import ipaddress
 import json
@@ -48,9 +50,26 @@ def test_networks(directory, project, names):
     raise RuntimeError('No free private IPv4 range for the disposable test networks')
 
 
+def release_images(directory, repository, revision):
+    """Run the exact local images that will be pushed if the browser checks pass."""
+    parts = {'api': 'api', 'mailer': 'api', 'worker': 'api', 'model-api': 'api',
+             'media': 'media', 'providers': 'providers', 'web': 'web'}
+    services = {service: {'image': f'{repository}:{part}-{revision}', 'pull_policy': 'never'}
+                for service, part in parts.items()}
+    path = directory / 'compose-images.json'
+    path.write_text(json.dumps({'services': services}))
+    return path
+
+
 def main():
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument('--images', nargs=2, metavar=('REPOSITORY', 'REVISION'))
+    options, playwright_args = parser.parse_known_args()
+    playwright = ['npx', 'playwright', 'test', *playwright_args]
     if os.environ.get('TEST_BASE_URL'):
-        return subprocess.call(['npx', 'playwright', 'test', *sys.argv[1:]], cwd=ROOT)
+        if options.images:
+            parser.error('Cannot verify release images against an external TEST_BASE_URL')
+        return subprocess.call(playwright, cwd=ROOT)
     project = f'lecturevault-tests-{os.getpid()}'
     port, mail_port = free_port(), free_port()
     origin = f'http://127.0.0.1:{port}'
@@ -65,10 +84,15 @@ def main():
     networks = test_networks(directory, project, ['private', 'accounts', 'processing', 'frontend', 'mail', 'provider-egress'])
     command = ['docker', 'compose', '--env-file', '/dev/null', '-p', project, '-f', 'compose.yaml',
                '-f', 'tests/compose.models.yaml', '-f', str(networks)]
+    if options.images:
+        command.extend(['-f', str(release_images(directory, *options.images))])
+    build = '--no-build' if options.images else '--build'
+    cleanup = [] if options.images else ['--rmi', 'local']
     log = directory / 'compose.log'
     try:
         with log.open('w') as output:
-            subprocess.run([*command, 'up', '-d', '--build', '--wait', '--wait-timeout', '180'], cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, check=True)
+            subprocess.run([*command, 'up', '-d', build, '--wait', '--wait-timeout', '180'], cwd=ROOT, env=env,
+                           stdout=output, stderr=subprocess.STDOUT, check=True)
         for _ in range(40):
             try:
                 with urllib.request.urlopen(env['TEST_BASE_URL'] + '/api/health', timeout=2) as response:
@@ -76,13 +100,20 @@ def main():
                         break
             except OSError:
                 time.sleep(.5)
-        return subprocess.call(['npx', 'playwright', 'test', *sys.argv[1:]], cwd=ROOT, env=env)
+        else:
+            print('The test instance did not pass /api/health', file=sys.stderr)
+            return 1
+        return subprocess.call(playwright, cwd=ROOT, env=env)
     except subprocess.CalledProcessError:
         print(f'Compose failed. See {log}', file=sys.stderr)
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            with log.open(errors='replace') as output:
+                sys.stderr.writelines(deque(output, maxlen=40))
         return 1
     finally:
         # Only resources labelled with this new, process-specific project name.
-        subprocess.run([*command, 'down', '--volumes', '--rmi', 'local'], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([*command, 'down', '--volumes', *cleanup], cwd=ROOT, env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 if __name__ == '__main__':
