@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from backend.api import create_app
 from backend.config import Settings
-from backend.db import connect, now
+from backend.db import connect, now, uid
 from backend.mailer import cipher
 from backend.worker import claim, run_job, recover_interrupted
 
@@ -340,7 +340,7 @@ def test_create_note_from_saved_materials_uses_selected_model(env, monkeypatch):
             return {'providers': [{'id': 'openai', 'connected': True, 'models': [
                 {'id': 'gemini-flash', 'supportsImages': True, 'efforts': []}]}]}
         if endpoint == '/transcribe':
-            return {'text': transcript}
+            return {'text': 'Продолжение следует... ' + transcript}
         if endpoint == '/slides':
             return {'text': '[Слайд 1] Схема', 'pages': 1}
         if endpoint == '/slide-preview':
@@ -377,12 +377,37 @@ def test_create_note_from_saved_materials_uses_selected_model(env, monkeypatch):
         assert archive.read('Экспорт.md').decode() == f'[Слайд]({quote(pdf_name)}#page=1)'
     assert sum(endpoint == '/transcribe' for endpoint, _ in calls) == 1
     generated = [body for endpoint, body in calls if endpoint == '/generate']
+    assert all('Продолжение следует' not in body['transcript'] for body in generated)
     assert generated[-1]['model'] == 'gemini-flash' and generated[-1]['transcript'].endswith('Последняя тема.')
     assert len(generated[-1]['transcript']) > 140_000
     assert generated[-1]['slideImages'] == [{'page': 1, 'jpeg': '/9j/2Q=='}]
     login(c, 'reader')
     metadata['courseId'] = course(c)
     assert c.post('/api/jobs', data={'metadata': json.dumps(metadata)}).status_code == 404
+
+
+def test_legacy_subtitles_are_filtered_on_download_and_in_archives_without_mutating_the_blob(env):
+    client, settings, owner, _ = env
+    cid = course(client)
+    asset_id = uid()
+    path = settings.data / 'assets' / (asset_id + '.txt')
+    raw = 'Определение Продолжение следует... функции.\nПродолжение следует…\nПример.'.encode()
+    cleaned = 'Определение функции.\nПример.'.encode()
+    path.write_bytes(raw)
+    with connect(settings) as db:
+        db.execute("""INSERT INTO assets(id,course_id,name,mime,path,size,sha256,transcript_language,created_by)
+            VALUES (?,?,'lecture.txt','text/plain',?,?,?,'ru',?)""",
+                   (asset_id, cid, str(path), len(raw), hashlib.sha256(raw).hexdigest(), owner['id']))
+    url = '/api/assets/' + asset_id
+    document = note(client, cid, f'[Расшифровка]({url})')
+    assert client.get(url).raise_for_status().content == cleaned
+    assert client.get(url, headers={'Range': 'bytes=0-9'}).content == cleaned[:10]
+    archive = client.get('/api/notes/' + document['id'] + '/export?format=zip').raise_for_status()
+    with ZipFile(BytesIO(archive.content)) as zipped:
+        assert zipped.read('assets/01-lecture.txt') == cleaned
+    assert path.read_bytes() == raw
+    login(client, 'reader')
+    assert client.get(url).status_code == 404
 
 
 def test_editor_storage_limit_applies_to_new_owner_bytes(env):

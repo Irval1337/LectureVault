@@ -153,7 +153,7 @@ def test_remote_chunks_cache_and_authorization(env, monkeypatch, upstream):
         assert service == settings.providers_url and path == '/speech/transcribe'
         if revoked:
             settings.stt_allowed_emails = set()
-        reply['body'] = {'text': f'Фрагмент номер {len(seen) + 1}. Продолжение следует...'}
+        reply['body'] = {'text': f'Фрагмент Продолжение следует… номер {len(seen) + 1}. Продолжение следует...'}
         return speech.transcribe_chunk(speech.SpeechChunk(**body))
 
     monkeypatch.setattr(worker, 'rpc', rpc)

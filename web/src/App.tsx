@@ -666,8 +666,9 @@ function JobSteps({ job }: { job: Job }) {
           {step.status === 'preparing' && job.slidesReused && <small>Из кэша</small>}
           {step.status === 'preparing' && job.slidesPartial && <small>Часть слайдов не удалось прочитать</small>}
           {active && step.status === 'transcribing' && <ProgressMeter className="job-step-progress" label="Распознано аудио" value={job.recognitionPercent} showPercent/>}
-          {active && step.status === 'generating' && job.stageStartedAt && <small><time aria-label="Время ожидания ответа модели">{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</time></small>}
-          {active && step.status === 'generating' && <ProgressMeter className="job-step-progress" label="Создание конспекта"/>}
+          {active && step.status === 'generating' && <ProgressMeter className="job-step-progress" label="Создание конспекта">
+            {job.stageStartedAt != null && <time aria-label="Время ожидания ответа модели" dateTime={`PT${elapsed}S`}>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</time>}
+          </ProgressMeter>}
         </div>
       </li>
     })}</ol>

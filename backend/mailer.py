@@ -138,13 +138,17 @@ def deliver_one(settings):
         with connect(settings) as db:
             db.execute("UPDATE mail_outbox SET sent_at=?,payload='',claimed_at=NULL WHERE id=?", (now(), row['id']))
         log.info('message=%s delivered', row['id'])
-    except Exception:
-        # SMTP servers can echo recipient data or URLs in exceptions. Do not log them.
-        with connect(settings) as db:
-            if row['attempts'] >= 7:
-                db.execute("UPDATE mail_outbox SET payload='' WHERE id=?", (row['id'],))
-            db.execute('UPDATE mail_outbox SET attempts=attempts+1,next_attempt=?,claimed_at=NULL WHERE id=?', (now() + min(300, 2 ** (row['attempts'] + 2)) * 1000, row['id']))
-        log.warning('message=%s delivery_failed', row['id'])
+    except Exception as exc:
+        if isinstance(exc, smtplib.SMTPDataError) and exc.smtp_code == 554:
+            with connect(settings) as db:
+                db.execute(
+                    """UPDATE mail_outbox
+                    SET attempts=8, payload='', claimed_at=NULL
+                    WHERE id=?""",
+                    (row['id'],)
+                )
+            log.warning('message=%s smtp_rejected code=554', row['id'])
+            return True
     return True
 
 

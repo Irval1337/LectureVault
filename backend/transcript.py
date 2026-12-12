@@ -113,20 +113,36 @@ def normalized(line):
     return ' '.join(re.findall(r'\w+', line.casefold().replace('ё', 'е')))
 
 
-# Match only a complete subtitle phrase, never «продолжение следует из …».
-_SUBTITLE = re.compile(r'(?:^\s*|(?<=[.!?…])\s+)продолжение\s+следует\b[.…!]*', re.IGNORECASE)
+# Whisper can insert a subtitle anywhere in a chunk, even after an unpunctuated
+# phrase. Keep quotations and ordinary speech such as «продолжение следует из …».
+_SUBTITLE = re.compile(
+    r'(?<![^\s.!?…])продолжение\s+следует\b'
+    r'(?:(?:[^\S\r\n]*[.…!])+|(?=[^\S\r\n]*(?:\r?$|продолжение\s+следует\b)))',
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
-def strip_subtitle_tail(line):
-    end = len(line.rstrip())
-    start = previous = None
-    for match in _SUBTITLE.finditer(line):
-        if previous != match.start():
-            start = match.start()
-        previous = match.end()
-    if previous != end:
-        return line
-    return line[:start] + line[end:] if start else ''
+def strip_subtitles(text):
+    # A chunk boundary can even fall between the two words of the subtitle.
+    parts = _SUBTITLE.split(text)
+    if len(parts) == 1:
+        return text
+    kept = []
+    for index, part in enumerate(parts):
+        if index:
+            part = part.lstrip(' \t\xa0')
+        if index < len(parts) - 1:
+            part = part.rstrip(' \t\xa0')
+        if not part:
+            continue
+        if index and (not kept or kept[-1].endswith(('\r', '\n'))):
+            # Drop the line break only if the removed subtitle occupied a whole line.
+            part = part.removeprefix('\r').removeprefix('\n')
+        elif index and not part.startswith(('\r', '\n')):
+            kept.append(' ')
+        if part:
+            kept.append(part)
+    return ''.join(kept)
 
 
 def clean_transcript(text):
@@ -141,10 +157,7 @@ def clean_transcript(text):
             lines.extend(repetitions)
         repetitions.clear()
 
-    for line in text.splitlines(keepends=True):
-        line = strip_subtitle_tail(line)
-        if not line:
-            continue
+    for line in strip_subtitles(text).splitlines(keepends=True):
         phrase = normalized(line)
         if (phrase.startswith(('редактор субтитров а синецк', 'редактор субтитров а сухиашвили',
                                'корректор а сухиашвили'))

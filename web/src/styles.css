@@ -1119,7 +1119,7 @@ svg { flex-shrink: 0; }
 .progress-track progress::-moz-progress-bar { border-radius:999px; background:var(--accent); }
 .progress-track[data-indeterminate] progress { opacity:0; }
 .progress-track[data-indeterminate]::after { content:''; position:absolute; inset-block:0; inset-inline-start:0; width:38%; border-radius:999px; background:var(--accent); animation:progress-sweep 1.5s ease-in-out infinite alternate; }
-.progress-percent { min-width:4ch; flex-shrink:0; color:var(--text-muted); text-align:end; font:500 12px/1 var(--font-ui); font-variant-numeric:tabular-nums; }
+.progress-percent, .progress-meter > time { min-width:4ch; flex-shrink:0; color:var(--text-muted); text-align:end; font:500 12px/1 var(--font-ui); font-variant-numeric:tabular-nums; }
 @keyframes progress-sweep { from { transform:translateX(-30%); } to { transform:translateX(195%); } }
 @media (prefers-reduced-motion:reduce) {
   .progress-track progress::-webkit-progress-value { transition:none; }

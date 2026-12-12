@@ -34,7 +34,7 @@ from .db import (auth_cipher, connect, course_json, initialize, job_json, note_a
 from .media import (MAX_TRANSCRIPT_BYTES, RETRY_VIDEO_TTL, Upload, discard_job_video, retry_video_available,
                     index_matching_legacy_uploads, media_result, register_upload, regular_upload,
                     remove_asset, storage_usage, transcript_file, upload_charge, queue_file_cleanup)
-from .note_export import filename as export_filename, localized_markdown, open_asset_fd, stream_archive
+from .note_export import filename as export_filename, localized_markdown, open_asset_fd, stream_archive, transcript_download_fd
 from .providers import CATALOG, MAX_NOTE_CHARS, PROVIDERS, GenerationProviderId, ProviderId, valid_api_key, valid_options
 from .auth import install_auth, email_address, throttle, consume_limit, PasswordInput, password_matches
 from .request_limits import RequestBodyLimits, TRANSCRIPTION_DENIED
@@ -1199,7 +1199,7 @@ def create_app(settings: Settings | None = None):
             if job:
                 payload = json.loads(job['payload'])
                 refs.update(payload[key] for key in ('pdfAssetId', 'transcriptAssetId') if payload.get(key))
-            rows = db.execute("""SELECT id,name,path FROM assets WHERE course_id=?
+            rows = db.execute("""SELECT id,name,path,transcript_language FROM assets WHERE course_id=?
                 AND (mime LIKE 'image/%' OR mime IN ('application/pdf','text/plain'))
                 AND id IN (SELECT value FROM json_each(?)) ORDER BY name,id""",
                               (note['course_id'], json.dumps(sorted(refs))))
@@ -1209,9 +1209,9 @@ def create_app(settings: Settings | None = None):
                     if not any(regular_upload(path, root) for root in (settings.data, settings.jobs)):
                         raise HTTPException(409, 'Вложение недоступно. Проверьте файлы заметки или скачайте только Markdown.')
                     name = export_filename(row['name'], 'Файл')
-                    entries[path] = f'assets/{len(entries) + 1:02d}-{name}'
+                    entries[path] = (f'assets/{len(entries) + 1:02d}-{name}', row['transcript_language'] is not None)
                     leases.append((uid(), str(path)))
-                names[row['id']] = entries[path]
+                names[row['id']] = entries[path][0]
             expiration = now() + 3600_000
             db.executemany('INSERT INTO file_leases VALUES (?,?,?)', ((lease, path, expiration) for lease, path in leases))
 
@@ -1220,7 +1220,7 @@ def create_app(settings: Settings | None = None):
 
         def download():
             try:
-                yield from stream_archive(title, markdown, ((name, path) for path, name in entries.items()))
+                yield from stream_archive(title, markdown, ((name, path, transcript) for path, (name, transcript) in entries.items()))
             finally:
                 if leases:
                     with connect(settings) as db:
@@ -1385,6 +1385,8 @@ def create_app(settings: Settings | None = None):
                 fd = open_asset_fd(path)
             except OSError:
                 raise HTTPException(404, 'Файл недоступен.') from None
+        if row['transcript_language'] is not None:
+            fd = transcript_download_fd(fd)
         return PinnedFileResponse(fd, media_type=row['mime'], filename=row['name'],
                                   content_disposition_type='inline' if row['mime'].startswith('image/') else 'attachment',
                                   headers={'Cache-Control': 'private, no-store'})

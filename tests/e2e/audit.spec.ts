@@ -92,6 +92,14 @@ test('the generation timer advances across a minute even after a late queue visi
   await expect(timer).toContainText('0:59')
   await page.clock.fastForward(2000)
   await expect(timer).toContainText('1:01')
+  const bar = page.getByRole('progressbar', { name: 'Создание конспекта' })
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    const track = await bar.boundingBox()
+    const time = await timer.boundingBox()
+    expect(time!.x).toBeGreaterThan(track!.x + track!.width)
+    expect(Math.abs(time!.y + time!.height / 2 - track!.y - track!.height / 2)).toBeLessThan(1)
+  }
 })
 
 test('a chunk failure keeps the navigation and offers recovery', async ({page, accounts}) => {
