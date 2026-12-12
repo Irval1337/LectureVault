@@ -21,7 +21,8 @@
 | `auth_tokens` | `digest`, `user_id`, `purpose`, `expires` | Одноразовое подтверждение email и восстановление пароля. |
 | `courses` | `id` (UUID), `title`, `workspace`, `owner_id`, `created_at` | Корневая категория (историческое название `Course`); `workspace` = `personal` / `shared`. |
 | `members` | `course_id`, `user_id`, `role` | Совместный доступ; `role` = `editor` / `viewer`. Роль `owner` определяется по `courses.owner_id`. |
-| `course_invites` | `course_id`, `digest`, `role`, `expires` | Ограниченные по времени ссылки-приглашения. |
+| `course_invites` | `course_id`, `digest`, `encrypted_token`, `role`, `expires`, `uses`, `max_uses` | Одна ссылка на категорию. Пустой срок или лимит снимает соответствующее ограничение. Для повторного копирования владельцем токен хранится в зашифрованном виде. |
+| `invite_exclusions` | `digest`, `user_id` | Запрещает вернуть отозванные права по действующей ссылке. Удаляется вместе со ссылкой. |
 | `category_folders` | `course_id`, `path`, `icon` | Вложенные категории, включая пустые. Иерархия задается строковым путём (`path`). |
 | `course_icons` | `course_id`, `icon` | Значки корневых категорий. |
 | `notes` | `id` (UUID), `course_id`, `title`, `markdown`, `origin`, `revision`, `created_at`, `updated_at`, `job_id`, `is_mock` | Ручные и сгенерированные документы в одном формате; `markdown` — канонический текст, `revision` используется для защиты от конфликтов. |

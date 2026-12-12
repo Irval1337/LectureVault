@@ -42,12 +42,12 @@ class Handler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers['content-length'])))
         source = json.loads(payload['messages'][1]['content'])
         instructions = payload['messages'][0]['content']
-        if 'до 750 слов' not in instructions or (source['slides'] and 'не более 3' not in instructions):
+        if 'до 750 слов' not in instructions or (source['slides'] and 'не более 5' not in instructions):
             return self.send_error(400)
         if payload['model'] == 'local-free:v1':
             if self.headers.get('Authorization') != 'Bearer synthetic-shared-key' or source['transcript'] != SPEECH_TEXT:
                 return self.send_error(401)
-            return self.send({'choices': [{'message': {'content': '## Общая модель verified'}, 'finish_reason': 'stop'}]})
+            return self.send({'choices': [{'message': {'content': '## Бесплатная модель verified'}, 'finish_reason': 'stop'}]})
         if self.headers.get('Authorization') == 'Bearer synthetic-shared-key':
             return self.send_error(403)
         if not source['transcript'] or payload['model'] != 'local-study:v2':

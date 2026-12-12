@@ -16,7 +16,7 @@ SERVICES = {
     'claude': ('Anthropic', ANTHROPIC_BASE),
     'anthropic': ('Anthropic', ANTHROPIC_BASE),
 }
-QUOTA_MESSAGE = 'Провайдер общей модели сообщил о лимите. Попробуйте позже или подключите свой аккаунт в настройках.'
+QUOTA_MESSAGE = 'Провайдер бесплатной модели сообщил о лимите. Попробуйте позже или подключите свой аккаунт в настройках.'
 # A short pause after a provider rejection avoids sending more lectures while the account is out of credit.
 quota_pause = None
 
@@ -33,7 +33,7 @@ def configuration():
     provider = setting('PROVIDER').lower()
     if not provider:
         return None, None
-    item = {'id': 'shared', 'name': 'Общая модель', 'connected': False, 'models': [], 'message': SHARED_UNAVAILABLE}
+    item = {'id': 'shared', 'name': 'Бесплатная модель', 'connected': False, 'models': [], 'message': SHARED_UNAVAILABLE}
     name, base = SERVICES.get(provider, ('', ''))
     if provider == 'compatible':
         try:

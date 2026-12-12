@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlparse
 
+from cryptography.fernet import InvalidToken
 from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, UUID4, model_validator
@@ -28,20 +29,36 @@ from . import shared
 from .config import Settings
 from .note_quota import NoteUsage
 from .generated_notes import save_generated_note
-from .db import (connect, course_json, initialize, job_json, note_asset_ids,
+from .db import (auth_cipher, connect, course_json, initialize, job_json, note_asset_ids,
                  note_asset_reference, note_json, now, replace_note_asset_ids, uid)
-from .media import (MAX_TRANSCRIPT_BYTES, Upload, discard_job_video,
+from .media import (MAX_TRANSCRIPT_BYTES, RETRY_VIDEO_TTL, Upload, discard_job_video, retry_video_available,
                     index_matching_legacy_uploads, media_result, register_upload, regular_upload,
                     remove_asset, storage_usage, transcript_file, upload_charge, queue_file_cleanup)
 from .note_export import filename as export_filename, localized_markdown, open_asset_fd, stream_archive
 from .providers import CATALOG, MAX_NOTE_CHARS, PROVIDERS, GenerationProviderId, ProviderId, valid_api_key, valid_options
-from .auth import install_auth, public_user, email_address, throttle, consume_limit, PasswordInput, password_matches
+from .auth import install_auth, email_address, throttle, consume_limit, PasswordInput, password_matches
 from .request_limits import RequestBodyLimits, TRANSCRIPTION_DENIED
 
 
 class CourseInput(BaseModel):
     title: str = Field(min_length=1, max_length=80)
     workspace: Literal['personal', 'shared'] = 'personal'
+
+
+class InviteLimits(BaseModel, extra='forbid'):
+    ttlHours: int | None = Field(default=24, strict=True, ge=1, le=8760)
+    maxUses: int | None = Field(default=1, strict=True, ge=1, le=100)
+
+    def deadline(self):
+        return now() + self.ttlHours * 3600000 if self.ttlHours is not None else None
+
+
+class InviteInput(InviteLimits):
+    role: Literal['viewer', 'editor'] = 'viewer'
+
+
+class InviteUpdate(InviteLimits):
+    token: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
 
 
 class NoteInput(BaseModel):
@@ -85,7 +102,7 @@ class JobInput(BaseModel):
     preset: Literal['lecture', 'seminar'] = 'lecture'
     length: Literal['short', 'medium', 'detailed'] = 'medium'
     targetWords: int | None = Field(default=None, ge=100, le=5000)
-    slideLimit: int | None = Field(default=6, ge=0, le=24)
+    slideLimit: int | None = Field(default=None, ge=0, le=24)
     instructions: str = Field(default='', max_length=4000)
     mode: Literal['mock', 'real'] = 'real'
     language: Literal['ru', 'en', 'auto'] = 'ru'
@@ -237,20 +254,23 @@ def create_app(settings: Settings | None = None):
             db.execute('SELECT 1')
         return {'ok': True}
 
-    def retry_needs_video(job):
+    def retry_needs_video(job, retained):
         if job.get('mode') == 'mock':
             return False
         if job['errorCode'] == 'SOURCE_MISSING':
             return True
-        return not (job.get('transcriptAssetId') or (job.get('videoPath') and not job.get('temporaryVideo')))
+        return not (retained or job.get('transcriptAssetId') or (job.get('videoPath') and not job.get('temporaryVideo')))
 
     def job_state(row):
         result = job_json(row)
         retryable = (row['status'] == 'failed' and result.get('videoArchive') not in ('queued', 'processing')
                      and row['error_code'] not in ('API_CHANGED', 'INVALID_MODEL', 'NOTE_QUOTA_RESULT'))
-        result['retryNeedsVideo'] = retryable and retry_needs_video(result)
+        retained = retryable and retry_video_available(settings, result)
+        if not retained:
+            result.pop('videoExpiresAt', None)
+        result['retryNeedsVideo'] = retryable and retry_needs_video(result, retained)
         result['canRetry'] = retryable and not result['retryNeedsVideo']
-        for internal in ('apiBase', 'sharedTarget', 'sourceSha256', 'temporaryVideo', 'videoArchive', 'videoArchiveError',
+        for internal in ('apiBase', 'sharedTarget', 'sourceSha256', 'videoPath', 'temporaryVideo', 'videoArchive', 'videoArchiveError',
                          'sttDestination', 'archiveSttProvider', 'archiveSttDestination', 'archiveExistingOnly'):
             result.pop(internal, None)
         if row['status'] == 'transcribing' and result.get('mode') == 'real':
@@ -377,27 +397,55 @@ def create_app(settings: Settings | None = None):
         db.execute('INSERT INTO courses VALUES (?,?,?,?,?)', (course_id, title, workspace, user_id, now()))
         return course_id
 
+    def active_invite(db, course_id):
+        return db.execute('''SELECT * FROM course_invites WHERE course_id=?
+            AND (expires IS NULL OR expires>?)''', (course_id, now())).fetchone()
+
+    def owner_invite_status(row):
+        if not row:
+            return {'active': False, 'role': None, 'expires': None}
+        token = None
+        if row['encrypted_token']:
+            try:
+                token = auth_cipher(settings).decrypt(row['encrypted_token']).decode('ascii')
+            except InvalidToken:
+                pass  # The link can still be replaced or revoked by the owner.
+        return dict(active=True, role=row['role'], expires=row['expires'], token=token,
+                    uses=row['uses'], maxUses=row['max_uses'])
+
     @app.post('/api/courses/{course_id}/invite')
-    def invite_link(course_id: str, body: dict, user_id=Depends(user)):
-        role = body.get('role', 'viewer')
-        if role not in ('viewer', 'editor'):
-            raise HTTPException(422, 'Выберите роль участника.')
+    def invite_link(course_id: str, body: InviteInput, user_id=Depends(user)):
         throttle(settings, 'invite:' + user_id, 30, 3600)
         token = secrets.token_urlsafe(32)
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             access(db, course_id, user_id, owner=True)
-            expires = now() + 86400000
-            db.execute('INSERT OR REPLACE INTO course_invites VALUES (?,?,?,?)',
-                       (course_id, hashlib.sha256(token.encode()).hexdigest(), role, expires))
-        return {'token': token, 'role': role, 'expires': expires}
+            db.execute('''INSERT OR REPLACE INTO course_invites
+                (course_id,digest,role,expires,max_uses,encrypted_token) VALUES (?,?,?,?,?,?)''',
+                (course_id, hashlib.sha256(token.encode()).hexdigest(), body.role, body.deadline(),
+                 body.maxUses, auth_cipher(settings).encrypt(token.encode())))
+            return owner_invite_status(active_invite(db, course_id))
 
     @app.get('/api/courses/{course_id}/invite')
     def invite_status(course_id: str, user_id=Depends(user)):
         with connect(settings) as db:
             access(db, course_id, user_id, owner=True)
-            row = db.execute('SELECT role,expires FROM course_invites WHERE course_id=? AND expires>?', (course_id, now())).fetchone()
-        return {'active': bool(row), 'role': row['role'] if row else None, 'expires': row['expires'] if row else None}
+            return owner_invite_status(active_invite(db, course_id))
+
+    @app.patch('/api/courses/{course_id}/invite')
+    def update_invite(course_id: str, body: InviteUpdate, user_id=Depends(user)):
+        with connect(settings) as db:
+            db.execute('BEGIN IMMEDIATE')
+            access(db, course_id, user_id, owner=True)
+            row = active_invite(db, course_id)
+            if not row or row['digest'] != hashlib.sha256(body.token.encode()).hexdigest():
+                raise HTTPException(409, 'Ссылка больше не действует. Откройте настройки доступа заново.')
+            limit = body.maxUses if 'maxUses' in body.model_fields_set else row['max_uses']
+            if limit is not None and limit <= row['uses']:
+                raise HTTPException(422, f'Уже использовано активаций — {row["uses"]}. Укажите больший лимит.')
+            expires = body.deadline() if 'ttlHours' in body.model_fields_set else row['expires']
+            db.execute('UPDATE course_invites SET expires=?,max_uses=? WHERE course_id=?', (expires, limit, course_id))
+            return owner_invite_status(active_invite(db, course_id))
 
     @app.delete('/api/courses/{course_id}/invite')
     def revoke_invite(course_id: str, user_id=Depends(user)):
@@ -415,9 +463,13 @@ def create_app(settings: Settings | None = None):
         digest = hashlib.sha256(token.encode()).hexdigest()
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT i.*, c.title, c.owner_id FROM course_invites i JOIN courses c ON c.id=i.course_id JOIN users u ON u.id=c.owner_id WHERE i.digest=? AND i.expires>? AND u.disabled=0', (digest, now())).fetchone()
+            row = db.execute('''SELECT i.*, c.title, c.owner_id FROM course_invites i
+                JOIN courses c ON c.id=i.course_id JOIN users u ON u.id=c.owner_id
+                WHERE i.digest=? AND (i.expires IS NULL OR i.expires>?) AND u.disabled=0
+                AND NOT EXISTS (SELECT 1 FROM invite_exclusions WHERE digest=i.digest AND user_id=?)''',
+                (digest, now(), user_id)).fetchone()
             if not row:
-                raise HTTPException(404, 'Ссылка истекла, отозвана или уже использована.')
+                raise HTTPException(404, 'Приглашение больше не действует. Попросите владельца прислать новую ссылку.')
             member = db.execute('SELECT role FROM members WHERE course_id=? AND user_id=?', (row['course_id'], user_id)).fetchone()
             current = 'owner' if user_id == row['owner_id'] else member['role'] if member else None
             effective = current if current in ('editor', 'owner') else row['role']
@@ -429,7 +481,11 @@ def create_app(settings: Settings | None = None):
                     db.execute('INSERT INTO members VALUES (?,?,?)', (row['course_id'], user_id, row['role']))
                 elif row['role'] == 'editor' and member['role'] == 'viewer':
                     db.execute("UPDATE members SET role='editor' WHERE course_id=? AND user_id=?", (row['course_id'], user_id))
-                db.execute('DELETE FROM course_invites WHERE digest=?', (digest,))
+                # The write lock covers both the membership and the final activation.
+                if row['max_uses'] is not None and row['uses'] + 1 >= row['max_uses']:
+                    db.execute('DELETE FROM course_invites WHERE digest=?', (digest,))
+                else:
+                    db.execute('UPDATE course_invites SET uses=uses+1 WHERE digest=?', (digest,))
             return {'id': row['course_id'], 'title': row['title'], 'role': effective, 'currentRole': current}
 
     @app.get('/api/courses/{course_id}/members')
@@ -437,7 +493,8 @@ def create_app(settings: Settings | None = None):
         with connect(settings) as db:
             course, _ = access(db, course_id, user_id)
             rows = db.execute("SELECT u.*,CASE WHEN u.id=? THEN 'owner' ELSE m.role END AS role FROM users u LEFT JOIN members m ON m.user_id=u.id AND m.course_id=? WHERE u.id=? OR m.user_id IS NOT NULL", (course['owner_id'], course_id, course['owner_id'])).fetchall()
-        return [{**public_user(row), 'role': row['role']} for row in rows]
+        return [dict(id=row['id'], name=row['name'], role=row['role'],
+                     email=row['email'] if user_id in (course['owner_id'], row['id']) else None) for row in rows]
 
     @app.post('/api/courses/{course_id}/members')
     def add_member(course_id: str, body: dict, user_id=Depends(user)):
@@ -473,7 +530,11 @@ def create_app(settings: Settings | None = None):
                 raise HTTPException(404, 'Участник не найден.')
             db.execute('DELETE FROM members WHERE course_id=? AND user_id=?', (course_id, member_id))
             if body['role'] != 'editor':
-                cancelled = db.execute("""SELECT * FROM jobs WHERE course_id=? AND created_by=? AND status='queued'
+                # A demoted or removed member cannot undo that decision via the current link.
+                db.execute("""INSERT OR IGNORE INTO invite_exclusions(digest,user_id)
+                    SELECT digest,? FROM course_invites WHERE course_id=? AND (?='none' OR role='editor')""",
+                    (member_id, course_id, body['role']))
+                cancelled = db.execute("""SELECT * FROM jobs WHERE course_id=? AND created_by=? AND status IN ('queued','failed')
                     AND json_extract(payload,'$.temporaryVideo')=1""", (course_id, member_id)).fetchall()
                 db.execute("""UPDATE jobs SET
                     completed_at=CASE WHEN status IN ('queued','waiting_generation') THEN ? ELSE completed_at END,
@@ -730,8 +791,10 @@ def create_app(settings: Settings | None = None):
     def category_access_confirmation(db, source, target, path, parent, note=None):
         def sharing(course):
             members = db.execute('SELECT user_id,role FROM members WHERE course_id=? ORDER BY user_id', (course['id'],))
-            invite = db.execute('SELECT digest FROM course_invites WHERE course_id=? AND expires>?', (course['id'], now())).fetchone()
-            return [tuple(member) for member in members], invite['digest'] if invite else None
+            invite = active_invite(db, course['id'])
+            # Editing a lifetime or usage limit can change the audience without changing the URL.
+            limits = {key: invite[key] for key in ('digest', 'role', 'expires', 'uses', 'max_uses')} if invite else None
+            return [tuple(member) for member in members], limits
 
         source_members, source_invite = sharing(source)
         target_members, target_invite = sharing(target)
@@ -754,7 +817,10 @@ def create_app(settings: Settings | None = None):
         editors = sum(role == 'editor' for _, role in target_members)
         messages.append(f'Владелец — {owner}. Редакторов — {editors}, читателей — {len(target_members) - editors}.')
         if target_invite:
-            messages.append('По ранее выданной ссылке сюда сможет присоединиться ещё один участник.')
+            role = 'редактирование' if target_invite['role'] == 'editor' else 'чтение'
+            limit = target_invite['max_uses']
+            remaining = 'без лимита активаций' if limit is None else f"осталось активаций — {limit - target_invite['uses']}"
+            messages.append(f'Доступ по ссылке — {role}, {remaining}.')
         if invite_ends:
             messages.append('Пригласительная ссылка исходной категории перестанет действовать.')
         snapshot = (source['id'], path, target['id'], parent, source['workspace'], target['workspace'],
@@ -923,7 +989,15 @@ def create_app(settings: Settings | None = None):
 
     job_asset_keys = ('sourceAssetId', 'pdfAssetId', 'transcriptAssetId')
 
+    def temporary_video(db, asset):
+        return asset['mime'].startswith('video/') and db.execute(
+            "SELECT 1 FROM jobs WHERE id=? AND json_extract(payload,'$.temporaryVideo')=1",
+            (asset['job_id'],)).fetchone() is not None
+
     def copy_asset_reference(db, asset, target_id, note_id, job_id, uploader):
+        # A Markdown reference must not turn a temporary upload into a permanent copy.
+        if temporary_video(db, asset):
+            raise HTTPException(409, 'Нельзя перенести ссылку на временное видео.')
         copy_id = uid()
         db.execute("""INSERT INTO assets(id,course_id,note_id,job_id,name,mime,path,size,sha256,
             transcript_language,legacy_source_sha256,created_by)
@@ -1302,6 +1376,8 @@ def create_app(settings: Settings | None = None):
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             row = entity(db, 'assets', asset_id, user_id)
+            if temporary_video(db, row):
+                raise HTTPException(404, 'Файл недоступен.')
             path = Path(row['path'])
             if not any(regular_upload(path, root) for root in (settings.data, settings.jobs)):
                 raise HTTPException(404, 'Файл недоступен.')
@@ -1626,7 +1702,8 @@ def create_app(settings: Settings | None = None):
                 item = await store_file(video, directory, settings.max_video, 'video', leases)
                 assets.append(item)
                 payload.update(sourceName=item.name, sourceSize=item.size, videoPath=Path(item.path).name,
-                               sourceAssetId=item.id, sourceSha256=item.sha256, temporaryVideo=True)
+                               sourceAssetId=item.id, sourceSha256=item.sha256, temporaryVideo=True,
+                               videoExpiresAt=now() + RETRY_VIDEO_TTL)
             if pdf:
                 item = await store_file(pdf, directory, settings.max_pdf, 'pdf', leases)
                 assets.append(item)
@@ -1748,7 +1825,8 @@ def create_app(settings: Settings | None = None):
             raise HTTPException(409, 'Сохраните готовый результат без повторного вызова модели.')
         if job['errorCode'] in ('API_CHANGED', 'INVALID_MODEL'):
             raise HTTPException(409, 'Создайте задание с актуальными настройками модели.')
-        if retry_needs_video(job) != uploading:
+        retained = retry_video_available(settings, job)
+        if not retained and retry_needs_video(job, retained) != uploading:
             message = ('Исходное видео удалено. Выберите видеофайл для повторной попытки.' if not uploading
                        else 'Для повторной попытки уже есть исходные материалы.')
             raise HTTPException(409, message)
@@ -1780,13 +1858,14 @@ def create_app(settings: Settings | None = None):
                     db.execute("UPDATE jobs SET payload=json_set(payload,'$.sttProvider',?,'$.sttDestination',?) WHERE id=?",
                                (*recipient, job_id))
                 if item:
-                    # The failed worker may still be about to release its original video.
+                    # Replacing a retained file is atomic with quota checks and queueing.
                     if job.get('temporaryVideo') or job['errorCode'] == 'SOURCE_MISSING':
                         discard_job_video(db, settings, job)
                     check_quota(db, user_id, job['courseId'], temporary=item.size)
                     path = save_upload(db, job['courseId'], None, job_id, item, user_id)
                     changes = dict(sourceName=item.name, sourceSize=item.size, videoPath=Path(path).name,
-                                   sourceAssetId=item.id, sourceSha256=item.sha256, temporaryVideo=True)
+                                   sourceAssetId=item.id, sourceSha256=item.sha256, temporaryVideo=True,
+                                   videoExpiresAt=now() + RETRY_VIDEO_TTL)
                     db.execute("UPDATE jobs SET payload=json_patch(json_remove(payload,'$.transcriptAssetId'),?) WHERE id=?",
                                (json.dumps(changes), job_id))
                 db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.failedStage','$.stageStartedAt',
@@ -1954,7 +2033,7 @@ def create_app(settings: Settings | None = None):
         paths, jobs = [], []
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
-            cancelled = db.execute("""SELECT * FROM jobs WHERE status='queued' AND created_by=? AND
+            cancelled = db.execute("""SELECT * FROM jobs WHERE status IN ('queued','failed') AND created_by=? AND
                 course_id NOT IN (SELECT id FROM courses WHERE owner_id=?)
                 AND json_extract(payload,'$.temporaryVideo')=1""", (user_id, user_id)).fetchall()
             db.execute("UPDATE jobs SET status='cancelled',completed_at=? WHERE status IN ('queued','waiting_generation') AND (created_by=? OR course_id IN (SELECT id FROM courses WHERE owner_id=?))", (now(), user_id, user_id))

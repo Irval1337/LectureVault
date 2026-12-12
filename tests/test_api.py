@@ -264,7 +264,9 @@ def test_upload_limits_and_real_url_disabled(env):
     response = job(c, cid, files={'video': ('../../lecture;touch hacked.mp4', header, 'video/mp4')})
     assert response.status_code == 201
     result = c.get('/api/jobs/' + response.json()['id']).json()
-    assert result['sourceName'] == 'lecture;touch hacked.mp4' and 'touch' not in result['videoPath']
+    assert result['sourceName'] == 'lecture;touch hacked.mp4' and 'videoPath' not in result
+    [video] = (settings.jobs / result['id']).glob('*.mp4')
+    assert 'touch' not in video.name and video.read_bytes() == header
     settings.max_video = 10
     assert job(c, cid, files={'video': ('x.mp4', header, 'video/mp4')}).status_code == 413
 

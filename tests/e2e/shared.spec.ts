@@ -17,7 +17,7 @@ test('shared generation, account priority, a one-off override and recovery witho
       preferredProvider: priority,
       providers: [
         { id: 'codex', name: 'Codex', connected, login: {}, models: connected ? [{ ...model, id: 'personal' }] : [] },
-        ...(enabled ? [{ id: 'shared', name: 'Общая модель', connected: !!remaining, sharedTarget: 'fixed', service: 'OpenRouter',
+        ...(enabled ? [{ id: 'shared', name: 'Бесплатная модель', connected: !!remaining, sharedTarget: 'fixed', service: 'OpenRouter',
           models: [model], dailyLimit: 10, userDailyLimit: 3, remaining, resetAt: Date.now() + 1000000,
           message: remaining ? undefined : 'Бесплатный лимит на сегодня исчерпан.' }] : []),
       ]
@@ -36,6 +36,7 @@ test('shared generation, account priority, a one-off override and recovery witho
   await title.fill('Параллельные вычисления')
   release()
   await expect(select).toHaveValue('shared')
+  await expect(select.locator('option:checked')).toHaveText('Бесплатная модель')
   await expect(title).toHaveValue('Параллельные вычисления')
   await expect(page.locator('.shared-details')).toContainText('2 из 3')
   await expect(page.locator('#generation-model')).toHaveCount(0)

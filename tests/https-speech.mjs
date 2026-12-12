@@ -5,6 +5,8 @@ import { expect } from '@playwright/test'
 export async function checkSpeech(page) {
   const webm = execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
     'sine=frequency=440:duration=2', '-c:a', 'libopus', '-f', 'webm', 'pipe:1'])
+  const silence = execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+    'anullsrc=r=16000:cl=mono:duration=2', '-c:a', 'libopus', '-f', 'webm', 'pipe:1'])
   const { courseId, target } = await page.evaluate(async () => {
     const state = await (await fetch('/api/state')).json()
     if (state.transcriptionProvider !== 'openrouter' || !state.transcriptionAllowed) throw Error('Remote STT unavailable')
@@ -27,7 +29,8 @@ export async function checkSpeech(page) {
       const response = await fetch('/api/jobs', { method: 'POST', headers: { 'X-LectureVault': '1', 'X-LectureVault-STT': target }, body: form })
       if (!response.ok) throw Error(await response.text())
       return (await response.json()).id
-    }, { base64: webm.toString('base64'), courseId, target })
+    }, { base64: (reused ? webm : silence).toString('base64'), courseId, target })
+    if (!reused) await checkVideoRetry(page, id, webm)
     await expect.poll(() => page.evaluate(async id => {
       const job = await (await fetch('/api/jobs/' + id)).json()
       if (job.status === 'failed') throw Error(job.errorCode + ' ' + job.error)
@@ -35,6 +38,7 @@ export async function checkSpeech(page) {
     }, id), { timeout: 60000 }).toBe('ready')
     const result = await page.evaluate(async id => {
       const job = await (await fetch('/api/jobs/' + id)).json()
+      if (job.sourceAssetId || job.videoExpiresAt) throw Error('Temporary video survived recognition')
       const transcript = await (await fetch('/api/assets/' + job.transcriptAssetId)).text()
       const markdown = await (await fetch('/api/notes/' + job.noteId + '/export')).text()
       return { transcript, markdown, reused: job.transcriptReused }
@@ -46,6 +50,28 @@ export async function checkSpeech(page) {
   }
   console.log('PASS: HTTPS upload → FFmpeg → OpenRouter-compatible STT → Markdown and TXT, including cache reuse.')
   await checkSharedGeneration(page, courseId, source)
+}
+
+async function checkVideoRetry(page, id, replacement) {
+  const job = () => page.evaluate(async id => (await fetch('/api/jobs/' + id)).json(), id)
+  await expect.poll(job, { timeout: 30000 }).toMatchObject({ status: 'failed', errorCode: 'NO_SPEECH', canRetry: true })
+  const { videoExpiresAt, sourceAssetId, attempt } = await job()
+  expect(videoExpiresAt).toBeGreaterThan(Date.now())
+  expect(sourceAssetId).toBeTruthy()
+  await page.goto(new URL(page.url()).origin + '/queue?job=' + id)
+  const retryUrl = '**/api/jobs/' + id + '/retry'
+  const response = page.waitForResponse(retryUrl)
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click()
+  expect((await response).request().postData()).toBeFalsy()
+  await expect.poll(job, { timeout: 30000 }).toMatchObject({
+    status: 'failed', errorCode: 'NO_SPEECH', attempt: attempt + 1, sourceAssetId, videoExpiresAt,
+  })
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Заменить видео' }).click()
+  const replaced = page.waitForResponse(retryUrl)
+  await (await chooser).setFiles({ name: 'replacement.webm', mimeType: 'video/webm', buffer: replacement })
+  expect((await replaced).ok()).toBe(true)
+  console.log('PASS: Silent video → retry without upload or deadline extension → replacement via HTTPS.')
 }
 
 async function checkSharedGeneration(page, courseId, source) {

@@ -165,7 +165,7 @@ test('remote speech access is visible before upload and retry sends the video to
     { id: 'codex', name: 'Codex', connected: true, login: {}, models: [{ id: 'study', name: 'Study', efforts: [] }] },
   ] } }))
   await page.goto('/new?course=' + courseId)
-  await expect(page.getByText('Для распознавания LectureVault отправляет аудиодорожку видео в OpenRouter (openrouter.ai).', { exact: false })).toBeVisible()
+  await expect(page.getByText('Ключ сервиса предоставляет', { exact: false })).toHaveCount(0)
   await expect(page.getByText('Распознавание видео отключено для вашего аккаунта.', { exact: false })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Создать конспект', exact: true })).toBeDisabled()
   allowed = true
@@ -189,29 +189,35 @@ test('remote speech access is visible before upload and retry sends the video to
 
   allowed = false
   await page.goto('/queue?job=' + job.id)
-  const retry = page.getByRole('button', { name: 'Выбрать видео и повторить' })
-  await expect(retry).toBeDisabled()
+  const retry = page.getByRole('button', { name: 'Загрузить заново' })
+  await expect(page.locator('.job-retry')).toContainText('Распознавание видео отключено')
+  await expect(retry).toHaveCount(0)
   allowed = true
   transcriptionProvider = 'openai'
   transcriptionHost = 'speech.example.org'
   transcriptionTarget = 'second-speech-target'
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(retry).toBeEnabled()
-  await expect(page.getByText('в сервис speech.example.org.', { exact: false })).toBeVisible()
-  await expect(page.getByText('Повтор начнёт распознавание сначала. Уже отправленные фрагменты могут быть оплачены повторно.', { exact: false })).toBeVisible()
-  await expect(page.getByText('Параметры задания и презентация сохранятся.', { exact: false })).toBeVisible()
+  await expect(page.locator('.job-retry')).not.toContainText('оплачены повторно')
+  let finish!: () => void
+  const pause = new Promise<void>(resolve => { finish = resolve })
   let upload = ''
   let retryTarget: string | null = null
   await page.route('**/api/jobs/' + job.id + '/retry', async route => {
     upload = route.request().postDataBuffer()!.toString()
     retryTarget = await route.request().headerValue('X-LectureVault-STT')
+    await pause
     job.status = 'queued'
     return route.fulfill({ json: { ok: true } })
   })
   const choosing = page.waitForEvent('filechooser')
   await retry.click()
   await (await choosing).setFiles({ name: job.sourceName, mimeType: 'video/mp4', buffer: Buffer.from('replacement-video-content') })
+  await expect(page.locator('.upload-popup .progress-meter')).toBeVisible()
+  await expect(retry).toBeDisabled()
+  finish()
   await expect(page.locator('.job-status')).toHaveText('В очереди')
+  await expect(page.locator('.upload-popup')).toContainText('Задание в очереди')
   expect(upload).toContain('name="video"')
   expect(upload).toContain('replacement-video-content')
   expect(retryTarget).toBe(transcriptionTarget)
@@ -219,7 +225,7 @@ test('remote speech access is visible before upload and retry sends the video to
   Object.assign(job, { status: 'failed', failedStage: 'generating', transcriptAssetId: 'transcript', canRetry: true, retryNeedsVideo: false })
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(page.getByRole('button', { name: 'Повторить', exact: true })).toBeEnabled()
-  await expect(page.getByText('Если провайдер тарифицирует запросы', { exact: false })).toBeVisible()
+  await expect(page.locator('.job-retry p')).toHaveCount(0)
 
   const asset = { id: 'legacy-video', name: 'Архив.mp4', kind: 'video', size: 12, courseId, courseTitle: 'Архив', jobs: [], notes: [], canArchive: true, archiveHasTranscript: false, conversion: 'failed' }
   await page.route('**/api/storage', route => route.fulfill({ json: {
@@ -228,7 +234,7 @@ test('remote speech access is visible before upload and retry sends the video to
   await page.goto('/settings#storage')
   await page.getByRole('button', { name: 'Оставить расшифровку' }).click()
   const archive = page.getByRole('dialog', { name: 'Оставить расшифровку?' })
-  await expect(archive).toContainText('Уже отправленные фрагменты могут быть оплачены повторно.')
+  await expect(archive).not.toContainText('оплачены повторно')
   const archiveUrl = '**/api/storage/assets/' + asset.id + '/archive'
   await page.route(archiveUrl, route => asset.archiveHasTranscript ? route.fulfill({ json: { ok: true } }) : route.fulfill({ status: 409, json: { detail: rejected } }))
   const archiving = page.waitForRequest(archiveUrl)

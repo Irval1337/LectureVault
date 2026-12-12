@@ -85,17 +85,22 @@ def pause_boundary(pcm):
 
 
 def wav_chunks(stream):
-    """Each request carries a playable WAV. Keep only the current chunk in memory."""
+    """Yield playable WAV chunks and progress. None marks a wholly silent PCM chunk."""
     while pcm := stream.readframes(PCM_RATE * STT_CHUNK_SECONDS):
         if stream.tell() < stream.getnframes():
             boundary = pause_boundary(pcm)
             stream.setpos(stream.tell() - len(pcm) // 2 + boundary)
             pcm = pcm[:boundary * 2]
+        percent = stream.tell() * 100 // stream.getnframes()
+        # Skip only digital silence. A volume threshold would drop quiet speech.
+        if pcm.count(0) == len(pcm):
+            yield None, percent
+            continue
         output = io.BytesIO()
         with wave.open(output, 'wb') as part:
             part.setparams((1, 2, PCM_RATE, 0, 'NONE', 'not compressed'))
             part.writeframes(pcm)
-        yield output.getvalue(), stream.tell() * 100 // stream.getnframes()
+        yield output.getvalue(), percent
 
 
 def write_progress(directory, percent):
@@ -106,6 +111,22 @@ def write_progress(directory, percent):
 
 def normalized(line):
     return ' '.join(re.findall(r'\w+', line.casefold().replace('ё', 'е')))
+
+
+# Match only a complete subtitle phrase, never «продолжение следует из …».
+_SUBTITLE = re.compile(r'(?:^\s*|(?<=[.!?…])\s+)продолжение\s+следует\b[.…!]*', re.IGNORECASE)
+
+
+def strip_subtitle_tail(line):
+    end = len(line.rstrip())
+    start = previous = None
+    for match in _SUBTITLE.finditer(line):
+        if previous != match.start():
+            start = match.start()
+        previous = match.end()
+    if previous != end:
+        return line
+    return line[:start] + line[end:] if start else ''
 
 
 def clean_transcript(text):
@@ -121,6 +142,9 @@ def clean_transcript(text):
         repetitions.clear()
 
     for line in text.splitlines(keepends=True):
+        line = strip_subtitle_tail(line)
+        if not line:
+            continue
         phrase = normalized(line)
         if (phrase.startswith(('редактор субтитров а синецк', 'редактор субтитров а сухиашвили',
                                'корректор а сухиашвили'))

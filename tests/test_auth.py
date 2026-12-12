@@ -17,6 +17,11 @@ def token_for(settings, purpose):
     return next(json.loads(cipher(settings).decrypt(row['payload'].encode()))['token'] for row in rows if row['payload'] and json.loads(cipher(settings).decrypt(row['payload'].encode()))['purpose'] == purpose)
 
 
+def expire_wait(settings):
+    with connect(settings) as db:
+        db.execute('UPDATE rate_limits SET expires=0 WHERE window=-1')
+
+
 def register_pending(c):
     response = c.post('/api/auth/register', json={'email': 'person@example.com', 'name': 'Человек', 'password': PASSWORD})
     assert response.status_code == 200
@@ -44,6 +49,10 @@ def test_verification_resend_invalidates_old_link_and_expired_links_fail(tmp_pat
     settings = settings_at(tmp_path); settings.verify_email = True
     with TestClient(create_app(settings), headers=HEADERS) as c:
         register_pending(c); old = token_for(settings, 'verify')
+        blocked = c.post('/api/auth/resend-verification', json={'email': 'PERSON@example.com'})
+        assert blocked.status_code == 429 and 0 < int(blocked.headers['Retry-After']) <= 60
+        assert token_for(settings, 'verify') == old
+        expire_wait(settings)
         assert c.post('/api/auth/resend-verification', json={'email': 'person@example.com'}).status_code == 200
         fresh = token_for(settings, 'verify'); assert fresh != old
         with connect(settings) as db:
@@ -79,6 +88,26 @@ def test_change_password_revokes_other_sessions_and_all_logout(tmp_path):
         assert a.post('/api/auth/change-password', json={'password': PASSWORD, 'newPassword': 'A different new long password'}).status_code == 200
         assert a.get('/api/state').status_code == 200 and b.get('/api/state').status_code == 401
         assert a.post('/api/auth/logout-all').status_code == 200 and a.get('/api/state').status_code == 401
+
+
+def test_mail_wait_does_not_consume_hourly_budget(tmp_path, monkeypatch):
+    settings = settings_at(tmp_path)
+    stamp = now() // 3600000 * 3600000 + 1000
+    monkeypatch.setattr('backend.auth.now', lambda: stamp)
+    with TestClient(create_app(settings), headers=HEADERS) as c:
+        def request():
+            return c.post('/api/auth/forgot-password', json={'email': 'unknown@example.com'})
+
+        assert request().json()['retryAfter'] == 60
+        stamp += 59000
+        assert request().headers['Retry-After'] == '1'
+        stamp += 1000
+        assert request().status_code == 200
+        stamp += 60000
+        last = request().json()['retryAfter']
+        assert last > 60
+        stamp += 60000
+        assert int(request().headers['Retry-After']) == last - 60
 
 
 def test_account_and_ip_rate_limits_survive_restart(tmp_path):
@@ -137,6 +166,7 @@ def test_mailer_drops_invalid_links_and_clears_failed_payloads(tmp_path, monkeyp
         register_pending(c)
         with connect(settings) as db:
             db.execute("UPDATE mail_outbox SET payload='invalid'")
+        expire_wait(settings)
         c.post('/api/auth/resend-verification', json={'email':'person@example.com'}).raise_for_status()
         with connect(settings) as db:
             assert db.execute('SELECT count(*) FROM mail_outbox').fetchone()[0] == 1
@@ -144,6 +174,7 @@ def test_mailer_drops_invalid_links_and_clears_failed_payloads(tmp_path, monkeyp
         assert deliver_one(settings)
         with connect(settings) as db:
             assert not db.execute('SELECT * FROM mail_outbox').fetchone()
+        expire_wait(settings)
         c.post('/api/auth/resend-verification', json={'email':'person@example.com'}).raise_for_status()
         with connect(settings) as db:
             db.execute('UPDATE mail_outbox SET attempts=7')
@@ -159,3 +190,17 @@ def test_mailer_drops_invalid_links_and_clears_failed_payloads(tmp_path, monkeyp
         assert not deliver_one(settings)
         with connect(settings) as db:
             assert not db.execute('SELECT * FROM mail_outbox').fetchone()
+
+
+@pytest.mark.parametrize('purpose,path', [('verify', '/verify-email#token=sample'),
+                                         ('reset', '/reset-password#token=sample'),
+                                         ('password-changed', '/forgot-password')])
+def test_mail_has_equivalent_plain_and_html_versions(tmp_path, purpose, path):
+    from backend.mailer import compose_message
+    settings = settings_at(tmp_path)
+    message = compose_message(settings, 'person@example.com', purpose, 'sample')
+    link = settings.public_url + path
+    assert link in message.get_body(('plain',)).get_content()
+    html = message.get_body(('html',)).get_content()
+    assert html.count(f'href="{link}"') == 2
+    assert '<script' not in html and '<img' not in html

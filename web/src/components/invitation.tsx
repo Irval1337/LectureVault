@@ -23,7 +23,7 @@ export function Invitation() {
     try {
       const result = await api<{id:string}>('/invitations/accept', {method:'POST',body:JSON.stringify({token})})
       sessionStorage.removeItem(pendingInvite)
-      await library.tick()
+      await library.syncAfterWrite()
       navigate('/courses/' + result.id, {replace:true})
     } catch(e) { setError((e as Error).message) } finally { setBusy(false) }
   }

@@ -283,7 +283,7 @@ export const library = {
     if (video) body.set('video', video)
     if (pdf) body.set('pdf', pdf)
     const headers = { 'X-LectureVault-STT': transcriptionTarget, 'Idempotency-Key': submissionId }
-    const result = progress ? await uploadJob(body, headers, progress) : await api<{ id: string }>('/jobs', { method: 'POST', body, headers })
+    const result = progress ? await uploadJob<{ id: string }>('/jobs', body, headers, progress) : await api<{ id: string }>('/jobs', { method: 'POST', body, headers })
     clearJobSubmission(owner, submissionId)
     if (owner === session.user?.id) {
       if (!state.jobs.some(job => job.id === result.id)) {
@@ -300,13 +300,17 @@ export const library = {
     await syncAfterWrite()
   },
   async cancel(id: string) { await api(`/jobs/${id}/cancel`, { method: 'POST' }); await syncAfterWrite() },
-  async retry(id: string, transcriptionTarget: string, video?: File) {
+  async retry(id: string, transcriptionTarget: string, video?: File, progress?: (percent: number) => void) {
     const owner = session.user?.id
-    const body = video ? new FormData() : undefined
-    if (body && video) body.set('video', video)
-    await api(`/jobs/${id}/retry`, { method: 'POST', body, headers: { 'X-LectureVault-STT': transcriptionTarget } })
+    const path = `/jobs/${id}/retry`
+    const headers = { 'X-LectureVault-STT': transcriptionTarget }
+    if (video) {
+      const body = new FormData()
+      body.set('video', video)
+      await uploadJob(path, body, headers, progress ?? (() => {}))
+    } else await api(path, { method: 'POST', headers })
     if (owner === session.user?.id) {
-      state = { ...state, jobs: state.jobs.map(job => job.id === id && job.status === 'failed' ? { ...job, status: 'queued', attempt: job.attempt + 1, error: undefined, canRetry: false, retryNeedsVideo: false } : job) }
+      state = { ...state, jobs: state.jobs.map(job => job.id === id && job.status === 'failed' ? { ...job, status: 'queued', attempt: job.attempt + 1, error: undefined, canRetry: false, retryNeedsVideo: false, videoExpiresAt: undefined } : job) }
       void syncAfterWrite()
     }
   },
@@ -332,6 +336,7 @@ export const library = {
   toggleCourse(id: string) { state = { ...state, expandedCourses: state.expandedCourses.includes(id) ? state.expandedCourses.filter(v => v !== id) : [...state.expandedCourses, id] }; savePreferences() },
   setReaderTheme(theme: 'light' | 'dark') { state = { ...state, readerTheme: theme }; savePreferences() },
   tick: () => refresh(),
+  syncAfterWrite,
 }
 
 export function useLibrary() { return useSyncExternalStore(subscribe, library.getSnapshot) }

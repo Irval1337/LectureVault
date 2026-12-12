@@ -13,9 +13,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .db import connect, note_asset_reference, now, uid
+from .job_state import JobError, JobStopped, check_active
 from .transcript import (AUDIO_NORMALIZATION_TIMEOUT, SPEECH_RECOGNITION_TIMEOUT, STT_CHUNK_TIMEOUT,
                          clean_transcript, pcm_fingerprint, wav_chunks, write_progress)
 
+RETRY_VIDEO_TTL = 24 * 60 * 60 * 1000
 MAX_CACHE_BYTES = 64 * 1024 * 1024
 MAX_CACHE_ENTRIES = 2048
 MAX_TRANSCRIPT_CHARS = 1_000_000
@@ -190,6 +192,17 @@ def remove_asset(db, settings, asset):
     queue_file_cleanup(db, asset['path'])
 
 
+def retry_video_available(settings, job):
+    if (job['status'] != 'failed' or not job.get('temporaryVideo') or not job.get('videoPath')
+            or not job.get('sourceAssetId') or job.get('transcriptAssetId')
+            or job.get('errorCode') in ('ACCESS_REVOKED', 'SOURCE_MISSING', 'API_CHANGED', 'INVALID_MODEL', 'NOTE_QUOTA_RESULT')
+            or job.get('videoExpiresAt', 0) <= now()):
+        return False
+    directory = settings.jobs / job['id']
+    path = directory / job['videoPath']
+    return path.parent == directory and regular_upload(path, settings.jobs)
+
+
 def discard_job_video(db, settings, job):
     asset = db.execute("SELECT * FROM assets WHERE id=? AND job_id=? AND mime LIKE 'video/%'",
                        (job.get('sourceAssetId'), job['id'])).fetchone()
@@ -209,7 +222,7 @@ def discard_job_video(db, settings, job):
                     digest = hashlib.file_digest(file, 'sha256').hexdigest()
             queue_file_cleanup(db, path)
     db.execute("""UPDATE jobs SET payload=json_set(json_remove(payload,'$.sourceAssetId',
-        '$.videoPath','$.temporaryVideo'),'$.sourceSha256',?) WHERE id=?""", (digest, job['id']))
+        '$.videoPath','$.temporaryVideo','$.videoExpiresAt'),'$.sourceSha256',?) WHERE id=?""", (digest, job['id']))
 
 
 def transcript_file(settings, asset):
@@ -236,7 +249,6 @@ def set_job_transcript(db, job_id, asset_id, source_digest, reused):
 
 
 def transcript_actor(db, job, *, existing=False, external_settings=None):
-    from .worker import JobError, JobStopped, check_active
     row = db.execute("""SELECT j.created_by,j.status,j.payload,u.disabled,u.email AS owner_email,sender.email AS sender_email,
         json_extract(j.payload,'$.videoArchive') AS archive
         FROM jobs j JOIN courses c ON c.id=j.course_id JOIN users u ON u.id=c.owner_id
@@ -322,7 +334,6 @@ def reuse_recognition(settings, job, source_digest, key):
 
 
 def store_recognition(settings, job, source_digest, language, text, key):
-    from .worker import JobError
     encoded = text.encode('utf-8')
     if len(text.strip()) < 10:
         raise JobError('NO_SPEECH', 'Недостаточно распознанной речи. Проверьте звуковую дорожку.')
@@ -343,7 +354,6 @@ def store_recognition(settings, job, source_digest, language, text, key):
 
 
 def job_video(settings, job):
-    from .worker import JobError
     with connect(settings) as db:
         asset = db.execute("""SELECT path,sha256 FROM assets WHERE id=? AND job_id=? AND course_id=?
             AND mime LIKE 'video/%'""", (job.get('sourceAssetId'), job['id'], job['courseId'])).fetchone()
@@ -378,7 +388,6 @@ def discard_prepared_audio(settings, job_id):
 
 
 def remote_transcript(settings, rpc, job, endpoint, digest, language):
-    from .worker import JobError
     directory = settings.jobs / job['id']
     path = directory / 'recognition.wav'
     if not regular_upload(path, settings.jobs):
@@ -397,6 +406,9 @@ def remote_transcript(settings, rpc, job, endpoint, digest, language):
                     transcript_actor(db, job, external_settings=settings)
                 if time.monotonic() >= deadline:
                     raise JobError('STT_TIMEOUT', 'Истекло время распознавания записи.')
+                if wav is None:
+                    write_progress(directory, percent)
+                    continue
                 result = rpc(settings, settings.providers_url, '/speech/transcribe', {
                     'audio': base64.b64encode(wav).decode('ascii'), 'language': language, 'profile': endpoint.identity,
                 }, timeout=STT_CHUNK_TIMEOUT + 30)
@@ -415,7 +427,6 @@ def remote_transcript(settings, rpc, job, endpoint, digest, language):
 
 
 def prepare_transcript(settings, rpc, job, *, mark_reused=True):
-    from .worker import JobError
     existing = existing_job_transcript(settings, job, mark_reused=mark_reused)
     if existing:
         text, source_digest = existing
@@ -475,7 +486,6 @@ def media_result(settings, rpc, asset_id, operation, body, timeout, *, asset=Non
         return rpc(settings, settings.media_url, operation, body, timeout=timeout), False
     if asset is not None:
         return process_media_asset(settings, rpc, asset_id, asset, operation, body, timeout)
-    from .worker import JobError
     lease = uid()
     with connect(settings) as db:
         db.execute('BEGIN IMMEDIATE')
@@ -496,7 +506,6 @@ def media_result(settings, rpc, asset_id, operation, body, timeout, *, asset=Non
 def process_media_asset(settings, rpc, asset_id, asset, operation, body, timeout):
     path = Path(asset['path'])
     if not regular_upload(path, settings.jobs):
-        from .worker import JobError
         raise JobError('FILE_MISSING', 'Файл задания недоступен.')
     body = {**body, 'pdf': path.name, 'sourceJobId': path.parent.name}
     if operation != '/slides':

@@ -9,7 +9,7 @@ import { ProviderOptions, defaultGeneration, type GenerationOptions } from './pr
 import { CategoryOptions } from './organization'
 import { Button } from './ui/button'
 import { PageHeading } from './ui/page-heading'
-import type { UploadNotice } from './upload-popup'
+import { trackUpload, type UploadNotice } from './upload-popup'
 import { TranscriptionNotice } from './transcription-notice'
 import { videoFileError } from '../lib/video-file'
 
@@ -18,8 +18,8 @@ type Draft = { automaticTitle?: string; category?: string; wordGoal?: string; sl
 type UploadResult = { reused: boolean } | { errors: Record<string, string> }
 export type GenerationDraft = { video?: File; pdf?: File; settings?: Draft; reuse?: { jobId: string; settings: Draft }; upload?: Promise<UploadResult>; errors?: Record<string, string> }
 
-export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: {
-  state: AppState; createCourse: () => void; draftRef: RefObject<GenerationDraft>; notifyUpload: (notice: UploadNotice) => void
+export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, uploading }: {
+  state: AppState; uploading: boolean; createCourse: () => void; draftRef: RefObject<GenerationDraft>; notifyUpload: (notice: UploadNotice) => void
 }) {
   const writableCourses = useMemo(() => state.courses.filter(course => course.role !== 'viewer'), [state.courses])
   const [params, setParams] = useSearchParams()
@@ -131,7 +131,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
   }
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (draftRef.current.upload || blocked) return
+    if (draftRef.current.upload || blocked || uploading) return
     const next: Record<string, string> = {}
     if (!validDestination) next.courseId = 'Выберите категорию для конспекта.'
     if (draft.wordGoal && (!/^\d+$/.test(draft.wordGoal) || +draft.wordGoal < 100 || +draft.wordGoal > 5000)) next.wordGoal = 'Введите от 100 до 5000 слов.'
@@ -152,13 +152,9 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
     if (!sourceJob && !video) return
     const name = video?.name ?? draft.title.trim()
     const formUrl = location.pathname + location.search
-    let percent = 0
-    notifyUpload(video ? { name, status: 'uploading', percent } : { name, status: 'submitting', uploaded: false })
-    const request = library.createJob({ courseId: draft.courseId, category: draft.category, title: draft.title.trim(), sourceType: 'file', sourceName: video?.name ?? sourceJob?.sourceName ?? '', sourceSize: video?.size, pdfName: pdf?.name ?? sourceJob?.pdfName, reuseJobId: sourceJob?.id, preset: draft.preset, length: draft.length, instructions: draft.instructions.trim(), targetWords: draft.wordGoal ? Number(draft.wordGoal) : undefined, slideLimit: draft.slideLimit === undefined ? 3 : draft.slideLimit, timestamps: false, mode: 'real', language: draft.language, provider: draft.provider, apiBase: draft.apiBase, sharedTarget: draft.sharedTarget, model: draft.model, effort: draft.effort }, state.transcriptionTarget ?? 'local', video, pdf, video ? value => {
-      if (value <= percent) return
-      percent = value
-      notifyUpload(value < 100 ? { name, status: 'uploading', percent } : { name, status: 'submitting', uploaded: true })
-    } : undefined).then(id => {
+    const progress = video ? trackUpload(name, notifyUpload) : undefined
+    if (!video) notifyUpload({ name, status: 'submitting', uploaded: false })
+    const request = library.createJob({ courseId: draft.courseId, category: draft.category, title: draft.title.trim(), sourceType: 'file', sourceName: video?.name ?? sourceJob?.sourceName ?? '', sourceSize: video?.size, pdfName: pdf?.name ?? sourceJob?.pdfName, reuseJobId: sourceJob?.id, preset: draft.preset, length: draft.length, instructions: draft.instructions.trim(), targetWords: draft.wordGoal ? Number(draft.wordGoal) : undefined, slideLimit: draft.slideLimit ?? null, timestamps: false, mode: 'real', language: draft.language, provider: draft.provider, apiBase: draft.apiBase, sharedTarget: draft.sharedTarget, model: draft.model, effort: draft.effort }, state.transcriptionTarget ?? 'local', video, pdf, progress).then(id => {
       if (sourceJob) {
         draftRef.current.upload = undefined
         draftRef.current.reuse = undefined
@@ -199,7 +195,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
       <div className="generation-layout">
         <section className="form-section"><div className="form-section-title"><h2>Источник</h2></div>
           {sourceJob ? <div className="selected-file"><FileText size={22}/><span><strong>{sourceJob.title}</strong><small>Готовая расшифровка{sourceJob.pdfName ? ' · ' + sourceJob.pdfName : ''}</small></span></div> : <>
-          <TranscriptionNotice transcriptionProvider={state.transcriptionProvider} transcriptionHost={state.transcriptionHost} transcriptionAllowed={state.transcriptionAllowed}/>
+          {blocked && <TranscriptionNotice />}
           {missingVideo && <p id="missing-video" className="field-hint">Видео «{draft.file?.name}» нужно выбрать заново после перезагрузки.</p>}
           <input hidden type="file" aria-label="Видеофайл" id="video-file" aria-describedby={errors.source ? 'source-error' : undefined} ref={fileInput} accept=".mp4,.mkv,.mov,.webm" onChange={event => chooseFile(event.target.files?.[0])} />
           {attachedVideo ? <div className="selected-file"><FileText size={22} /><span><strong title={attachedVideo.name}>{attachedVideo.name}</strong><small>{attachedVideo.size < 1024 * 1024 ? `${Math.max(1, Math.ceil(attachedVideo.size / 1024))} КБ` : `${(attachedVideo.size / 1024 / 1024).toFixed(1)} МБ`}</small></span><button type="button" className="icon-action" aria-label="Убрать видео" aria-describedby={errors.source ? 'source-error' : undefined} onClick={removeVideo}><X size={16} /></button></div>
@@ -215,7 +211,6 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
           {errors.source && <p id="source-error" className="field-error" role="alert">{errors.source}
             {errors.storage && writableCourses.some(course => course.id === draft.courseId && course.role === 'owner') && <> <Link to={'/settings?course=' + draft.courseId + '#storage'} state={{ fromGeneration: true }}>Открыть хранилище</Link></>}
           </p>}
-          <p className="field-hint video-retention">После распознавания сохраняется только расшифровка видео.</p>
           {missingPdf && <p id="missing-pdf" className="field-hint">Презентацию «{draft.pdfName}» нужно выбрать заново после перезагрузки. <button type="button" className="inline-action" onClick={removePdf}>Продолжить без PDF</button></p>}
           <input hidden type="file" ref={pdfInput} accept=".pdf" aria-label="PDF-презентация" aria-invalid={!!errors.pdf} aria-describedby={errors.pdf ? 'pdf-error' : undefined} onChange={event => choosePdf(event.target.files?.[0])} />
           <div className={`pdf-drop ${pdfDragging && !attachedPdf ? 'dragging' : ''}`} onDragOver={event => {
@@ -227,16 +222,18 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
             : <button type="button" className="attach-button" aria-describedby={errors.pdf ? 'pdf-error' : missingPdf ? 'missing-pdf' : undefined} onClick={() => pdfInput.current?.click()}><Paperclip size={15} />Добавить презентацию<span>Перетащите PDF · до 50 МБ</span></button>}</div>
           </>}
           {sourceJob && errors.source && <p className="field-error" role="alert">{errors.source}</p>}
-          {(sourceJob ? sourceJob.pdfName : attachedPdf) && <label className="slide-limit">Иллюстрации в тексте<select value={draft.slideLimit === null ? 'unlimited' : draft.slideLimit ?? 3} onChange={e => change('slideLimit', e.target.value === 'unlimited' ? null : Number(e.target.value))}>
-            {[3,6,...(draft.slideLimit === 12 || draft.slideLimit === 24 ? [draft.slideLimit] : [])].map(n => <option key={n} value={n}>{slidePolicy(n)}</option>)}
-            <option value="unlimited">{slidePolicy(null)}</option><option value="0">{slidePolicy(0)}</option></select><small className="field-hint">Лимит влияет только на иллюстрации в конспекте. Модель с поддержкой изображений может анализировать все страницы PDF.</small></label>}
+          {(sourceJob ? sourceJob.pdfName : attachedPdf) && <label className="slide-limit">Иллюстрации в тексте<select value={draft.slideLimit ?? 'unlimited'} onChange={e => change('slideLimit', e.target.value === 'unlimited' ? null : Number(e.target.value))}>
+            <option value="unlimited">{slidePolicy(null)}</option>
+            {[0, 5, 10].map(n => <option key={n} value={n}>{slidePolicy(n)}</option>)}
+            {draft.slideLimit != null && ![0, 5, 10].includes(draft.slideLimit) &&
+              <option value={draft.slideLimit}>{slidePolicy(draft.slideLimit)}</option>}
+          </select></label>}
           {errors.pdf && <div><p id="pdf-error" className="field-error" role="alert">{errors.pdf}</p>{!draft.pdfName && <button type="button" className="inline-action" onClick={() => { if (pdfInput.current) pdfInput.current.value = ''; setErrors(previous => ({ ...previous, pdf: '' })) }}>Продолжить без PDF</button>}</div>}
         </section>
         <section className="form-section"><div className="form-section-title"><h2>Конспект</h2></div>
           <fieldset className="preset-field"><legend className="field-label">Формат материала</legend><div className="length-options preset-options">{(['lecture', 'seminar'] as const).map(preset => <button type="button" key={preset} aria-pressed={draft.preset === preset} onClick={() => change('preset', preset)}>{preset === 'lecture' ? 'Лекция' : 'Семинар'}</button>)}</div></fieldset>
           <fieldset><legend className="field-label">Объём</legend><div className="length-options">{(['short', 'medium', 'detailed'] as const).map(length => <button key={length} type="button" aria-pressed={!draft.wordGoal && draft.length === length} onClick={() => { change('wordGoal', ''); change('length', length) }}>{LENGTH_LABELS[length]}</button>)}</div></fieldset>
-          <label className="word-limit">Ориентир в словах<input id="note-word-goal" type="number" min={100} max={5000} placeholder="По выбранному объёму" value={draft.wordGoal ?? ''} onChange={e => change('wordGoal', e.target.value)} aria-invalid={!!errors.wordGoal} aria-describedby={errors.wordGoal ? 'word-goal-error' : undefined} /></label>{errors.wordGoal && <p id="word-goal-error" className="field-error" role="alert">{errors.wordGoal}</p>}
-          <p className="field-hint">{draft.provider === 'shared' ? 'Одно задание расходует одну бесплатную попытку, даже если конспект создаётся по частям.' : 'При превышении лимита модели длинный материал может обрабатываться по частям. Дополнительные запросы могут оплачиваться отдельно.'}</p>
+          <label className="word-limit"><span>Ориентир в словах <small>необязательно</small></span><input id="note-word-goal" type="number" min={100} max={5000} placeholder="По выбранному объёму" value={draft.wordGoal ?? ''} onChange={e => change('wordGoal', e.target.value)} aria-invalid={!!errors.wordGoal} aria-describedby={errors.wordGoal ? 'word-goal-error' : undefined} /></label>{errors.wordGoal && <p id="word-goal-error" className="field-error" role="alert">{errors.wordGoal}</p>}
           {!sourceJob && <div className="field-group"><label className="field-label" htmlFor="transcript-language">Язык речи</label><select id="transcript-language" value={draft.language} onChange={event => change('language', event.target.value as Draft['language'])}><option value="ru">Русский</option><option value="en">English</option><option value="auto">Определить автоматически</option></select></div>}
         </section>
       </div>
@@ -255,7 +252,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload }: 
           {errors.provider && <p className="field-error" role="alert">{errors.provider}</p>}
         </section>
       <div className="generation-instructions"><label className="field-label" htmlFor="instructions">Инструкции к конспекту <span>необязательно</span></label><textarea id="instructions" maxLength={4000} rows={3} placeholder="Какие темы и примеры нужно сохранить?" value={draft.instructions} onChange={event => change('instructions', event.target.value)} /></div>
-      </div><div className="form-submit"><Button type="submit" disabled={blocked || (draft.provider === 'shared' && !canGenerate)}>Создать конспект</Button></div>
+      </div><div className="form-submit"><Button type="submit" disabled={uploading || blocked || (draft.provider === 'shared' && !canGenerate)}>Создать конспект</Button></div>
       </fieldset>
     </form>
   </>

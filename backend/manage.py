@@ -23,7 +23,7 @@ def clear_access(db):
     for table in ('sessions', 'auth_tokens', 'mail_outbox', 'provider_links', 'rate_limits'):
         db.execute(f'DELETE FROM {table}')
     # Older databases predate invitations and file leases.
-    for table in ('course_invites', 'file_leases'):
+    for table in ('invite_exclusions', 'course_invites', 'file_leases'):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             db.execute(f'DELETE FROM {table}')
     db.execute('UPDATE users SET password_hash=?', (DUMMY_HASH,))

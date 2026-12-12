@@ -4,10 +4,10 @@ import { BookOpen, Download, ListOrdered, Menu, Plus, PanelLeftOpen, PanelRightC
 import { Button } from './ui/button'
 import { ActionMenu } from './ui/action-menu'
 import { TabBar } from './ui/tab-bar'
-import { NoteExportLinks } from './organization'
+import { NoteActions, NoteExportLinks } from './organization'
 import type { TocEntry } from '../quartz/reader'
 import { QuartzToc } from './reader'
-import type { Note } from '../data/model'
+import type { Course, Note } from '../data/model'
 
 export function ActivityRail({ basePath, queueCount, section, onCreate, onSearch, onExpand }: {
   basePath: string; queueCount: number; section: 'library' | 'create' | 'queue' | 'settings';
@@ -33,8 +33,8 @@ export function WorkspaceHeader({ label, mode, breadcrumbs, actions, onOpenNavig
   </>
 }
 
-export function ReaderActions({ note, contextOpen, onToggleContext, onEdit, onDelete, contextAvailable = true }: {
-  note: Note; onEdit?: () => void; onDelete?: () => void; contextAvailable?: boolean; contextOpen: boolean; onToggleContext: () => void
+export function ReaderActions({ note, contextOpen, onToggleContext, onEdit, course, contextAvailable = true }: {
+  note: Note; onEdit?: () => void; course: Course; contextAvailable?: boolean; contextOpen: boolean; onToggleContext: () => void
 }) {
   return <div className="reader-toolbar">
     {onEdit && <Button variant="ghost" size="sm" onClick={onEdit}>Редактировать</Button>}
@@ -42,7 +42,7 @@ export function ReaderActions({ note, contextOpen, onToggleContext, onEdit, onDe
       <NoteExportLinks id={note.id}/>
     </ActionMenu>
     {contextAvailable && <button className="icon-action context-toggle" aria-label={contextOpen ? 'Скрыть контекст' : 'Показать контекст'} title={contextOpen ? 'Скрыть контекст' : 'Показать контекст'} aria-pressed={contextOpen} onClick={onToggleContext}>{contextOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}</button>}
-    {onDelete && <ActionMenu label="Действия заметки"><Button variant="ghost" size="sm" className="danger-action" onClick={onDelete}>Удалить</Button></ActionMenu>}
+    <NoteActions toolbar note={note} course={course} />
   </div>
 }
 

@@ -13,7 +13,8 @@ import httpx
 from .slides import embed_slides
 from .note_quota import NoteUsage
 from .config import Settings
-from .media import collect_storage_garbage, discard_job_video, discard_prepared_audio, media_result, prepare_transcript
+from .job_state import JobError, JobStopped, check_active
+from .media import collect_storage_garbage, discard_job_video, discard_prepared_audio, media_result, prepare_transcript, retry_video_available
 from .db import connect, job_json, note_asset_reference, now
 from .generated_notes import discard_expired_results, save_generated_note
 from .providers import DETAILED_GENERATION_SECONDS, MAX_NOTE_CHARS, MAX_SLIDE_IMAGES, MAX_SLIDE_IMAGE_BYTES, SLIDE_ANALYSIS_TIMEOUT
@@ -23,30 +24,6 @@ speech_slot = threading.Lock()
 STAGES = ['acquiring', 'transcribing', 'preparing', 'generating']
 WAITING_GENERATION = 'waiting_generation'
 PDF_TIMEOUT_CODES = {'TIMEOUT', 'RUNNER_UNAVAILABLE', 'API_TIMEOUT', 'OPENAI_TIMEOUT', 'API_LIMIT'}
-
-
-class JobError(Exception):
-    def __init__(self, code, message):
-        self.code, self.message = code, message
-        super().__init__(message)
-
-
-class JobStopped(Exception):
-    pass
-
-
-def check_active(db, job_id):
-    row = db.execute("""SELECT j.status,j.error_code,
-        (owner.disabled=0 AND sender.disabled=0 AND
-         (j.created_by=c.owner_id OR (c.workspace='shared' AND m.role='editor'))) AS writable
-        FROM jobs j JOIN courses c ON c.id=j.course_id
-        LEFT JOIN users owner ON owner.id=c.owner_id LEFT JOIN users sender ON sender.id=j.created_by
-        LEFT JOIN members m ON m.course_id=c.id AND m.user_id=j.created_by
-        WHERE j.id=?""", (job_id,)).fetchone()
-    if not row or row['status'] in ('ready', 'failed', 'cancelled'):
-        raise JobStopped()
-    if row['error_code'] == 'ACCESS_REVOKED' or not row['writable']:
-        raise JobError('ACCESS_REVOKED', 'Права на запись в категорию отозваны.')
 
 
 def set_stage(settings, job_id, status):
@@ -80,9 +57,21 @@ def release_temporary_video(settings, job_id):
             row = db.execute("""SELECT * FROM jobs WHERE id=? AND status IN ('ready','failed','cancelled')
                 AND json_extract(payload,'$.temporaryVideo')=1""", (job_id,)).fetchone()
             if row:
-                discard_job_video(db, settings, job_json(row))
+                job = job_json(row)
+                if not retry_video_available(settings, job):
+                    discard_job_video(db, settings, job)
     except (OSError, sqlite3.Error):
         log.exception('job=%s video cleanup failed', job_id)
+
+
+def expire_retry_videos(settings):
+    with connect(settings) as db:
+        expired = db.execute("""SELECT id FROM jobs WHERE status='failed'
+            AND json_extract(payload,'$.videoExpiresAt')<=?
+            AND json_extract(payload,'$.temporaryVideo')=1""", (now(),)).fetchall()
+    for row in expired:
+        # Recheck under the write lock in case a retry has just started.
+        release_temporary_video(settings, row['id'])
 
 
 def collect_finished_media(settings, *, recovering=False):
@@ -381,6 +370,7 @@ def main():
             next_media_cleanup = time.monotonic() + 900
             while True:
                 if time.monotonic() >= next_cleanup:
+                    expire_retry_videos(settings)
                     collect_storage_garbage(settings)
                     with connect(settings) as db:
                         discard_expired_results(db)

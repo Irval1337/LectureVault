@@ -11,6 +11,14 @@ from runner.common import auth
 from backend.transcript import clean_transcript
 
 
+def test_subtitle_filler_at_chunk_boundaries_is_removed():
+    text = ('Лекция о пределах. Продолжение следует... Продолжение следует…\n'
+            '  ПРОДОЛЖЕНИЕ СЛЕДУЕТ...  \nПродолжение следует из теоремы.\n'
+            'Фраза «Продолжение следует...» осталась.\nПродолжение следует')
+    assert clean_transcript(text) == ('Лекция о пределах.\nПродолжение следует из теоремы.\n'
+                                      'Фраза «Продолжение следует...» осталась.\n')
+
+
 def test_transcript_cleanup_removes_subtitle_credits_and_limits_repetition():
     text = (
         'Редактор субтитров А.Синецкая Корректор А.Сухиашвили\n'

@@ -1,3 +1,5 @@
+import { PasswordInput } from './ui/password-input'
+import { ArrowLeft } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useLocation, useNavigate, Link } from 'react-router-dom'
 import { api } from '../data/api'
@@ -68,7 +70,13 @@ export function SettingsPage() {
   }
 
   return <div className="settings-page">
-    <PageHeading title="Настройки" />
+    <PageHeading title="Настройки" action={
+      location.state?.fromGeneration ?
+        <Link className="icon-action" aria-label="Вернуться к конспекту" title="Вернуться к конспекту" to={{ pathname: '/new', search: typeof location.state.generationSearch === 'string' ? location.state.generationSearch : '' }}><ArrowLeft size={18}/></Link>
+      : typeof location.state?.fromNote === 'string' ?
+        <Link className="icon-action" aria-label="Вернуться к редактору" title="Вернуться к редактору" to={'/notes/' + encodeURIComponent(location.state.fromNote) + '/edit'}><ArrowLeft size={18}/></Link>
+      : undefined
+    } />
     <TabBar label="Разделы настроек" panelId="settings-panel" value={section} items={sections} className="settings-tabs" onValueChange={value => { navigate('/settings#' + value, { replace: true, state: location.state }); window.scrollTo(0, 0) }} />
     <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-panel-${section}-tab`}>
       {section === 'profile' && <section className="settings-section">
@@ -86,9 +94,9 @@ export function SettingsPage() {
         <section className="settings-section">
           <h2>Пароль</h2>
           <form className="settings-form settings-password-form" onSubmit={changePassword}>
-            <div className="settings-field"><label className="field-label" htmlFor="current-password">Текущий пароль</label><input id="current-password" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required maxLength={128} /></div>
-            <div className="settings-field"><label className="field-label" htmlFor="new-password">Новый пароль</label><input id="new-password" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" required minLength={15} maxLength={128} /></div>
-            <div className="settings-field"><label className="field-label" htmlFor="confirm-new-password">Повторите новый пароль</label><input id="confirm-new-password" type="password" value={confirm} onChange={event => setConfirm(event.target.value)} autoComplete="new-password" required minLength={15} maxLength={128} /></div>
+            <div className="settings-field"><label className="field-label" htmlFor="current-password">Текущий пароль</label><PasswordInput id="current-password" description="текущий пароль" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required maxLength={128} /></div>
+            <div className="settings-field"><label className="field-label" htmlFor="new-password">Новый пароль</label><PasswordInput id="new-password" description="новый пароль" value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" required minLength={15} maxLength={128} /></div>
+            <div className="settings-field"><label className="field-label" htmlFor="confirm-new-password">Повторите новый пароль</label><PasswordInput id="confirm-new-password" description="повтор нового пароля" value={confirm} onChange={event => setConfirm(event.target.value)} autoComplete="new-password" required minLength={15} maxLength={128} /></div>
             <Button size="sm" variant="outline" type="submit" disabled={busy}>Изменить пароль</Button>
             {message('security')}
           </form>
@@ -104,15 +112,12 @@ export function SettingsPage() {
           <summary>Удалить аккаунт</summary>
           <p>Будут удалены ваши подключения, личные материалы и общие категории, которыми вы владеете. Заметки в чужих категориях сохранятся.</p>
           <form className="settings-form" onSubmit={removeAccount}>
-            <div className="settings-field"><label className="field-label" htmlFor="deletion-password">Пароль для подтверждения</label><input id="deletion-password" type="password" value={deletionPassword} onChange={event => setDeletionPassword(event.target.value)} autoComplete="current-password" maxLength={128} required /></div>
+            <div className="settings-field"><label className="field-label" htmlFor="deletion-password">Пароль для подтверждения</label><PasswordInput id="deletion-password" description="пароль для подтверждения" value={deletionPassword} onChange={event => setDeletionPassword(event.target.value)} autoComplete="current-password" maxLength={128} required /></div>
             <Button size="sm" variant="outline" type="submit" disabled={busy}>Удалить аккаунт и данные</Button>
             {message('account')}
           </form>
         </details>
       </>}
     </div>
-    {location.state?.fromGeneration && <Link className="back-link" to={{ pathname: '/new', search: typeof location.state.generationSearch === 'string' ? location.state.generationSearch : '' }}>Вернуться к конспекту</Link>}
-    {typeof location.state?.fromNote === 'string' && <Link className="back-link" to={'/notes/' + encodeURIComponent(location.state.fromNote) + '/edit'}>Вернуться к редактору</Link>}
-    <Link className="privacy-link" to="/privacy">Конфиденциальность</Link>
   </div>
 }

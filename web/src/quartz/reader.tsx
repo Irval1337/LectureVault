@@ -12,6 +12,7 @@ import remarkRehype from 'remark-rehype'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import rehypeKatex from 'rehype-katex'
 import rehypeSlug from 'rehype-slug'
+import { codeTools } from './code'
 import { imageDetails } from '../lib/image-size'
 import { visit } from 'unist-util-visit'
 import { toString } from 'hast-util-to-string'
@@ -37,6 +38,13 @@ export function compileMarkdown(markdown: string, title?: string) {
     }
     if (/^h[1-6]$/.test(node.tagName)) headingIds.add(String(node.properties.id))
     if (/^h[2-4]$/.test(node.tagName) && node.properties.id !== 'user-content-footnote-label') toc.push({ depth: Number(node.tagName[1]) - 2, slug: String(node.properties.id), text: toString(node) })
+    if (node.tagName === 'li' && (node.properties.className as string[] | undefined)?.includes('task-list-item')) {
+      const first = node.children[0]
+      const input = first?.type === 'element' && first.tagName === 'p' ? first.children[0] : first
+      if (input?.type === 'element' && input.tagName === 'input') {
+        input.properties.ariaLabel = toString(node).split('\n', 1)[0].trim() || 'Задача'
+      }
+    }
     if (node.tagName === 'img' && node.properties.src !== '/demo-replication.svg' && !(typeof node.properties.src === 'string' && /^\/api\/assets\/[a-f0-9-]{36}(?:\/slides\/[1-9]\d{0,2}\.jpg)?$/.test(node.properties.src))) {
       node.tagName = 'span'; node.children = [{ type: 'text', value: 'Изображение недоступно' + (node.properties.alt ? ' · ' + String(node.properties.alt) : '') }]; node.properties = {}
     }
@@ -91,6 +99,7 @@ export function QuartzArticle({ markdown, title, onOutline, preview = false }: A
   useLayoutEffect(() => {
     const element = host.current!
     render(h(OriginalContent, { fileData: {}, tree: compiled.tree } as unknown as QuartzComponentProps), element)
+    codeTools(element)
     const applySize = (img: HTMLImageElement) => {
       const ratio = Number(img.dataset.imageScale)
       if (!ratio || !img.naturalWidth) return

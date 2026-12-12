@@ -61,11 +61,30 @@ def limit_window(db, key, seconds, stamp):
 def consume_limit(db, key, limit, seconds, *, stamp=None):
     stamp = now() if stamp is None else stamp
     digest, window, expires, used = limit_window(db, key, seconds, stamp)
+    retry_after = (expires - stamp + 999) // 1000
     if used >= limit:
         raise HTTPException(429, 'Слишком много попыток. Попробуйте позже.',
-                            headers={'Retry-After': str((expires - stamp + 999) // 1000)})
+                            headers={'Retry-After': str(retry_after)})
     db.execute('DELETE FROM rate_limits WHERE expires<=?', (stamp,))
     db.execute('INSERT INTO rate_limits VALUES (?,?,1,?) ON CONFLICT(key) DO UPDATE SET window=excluded.window,expires=excluded.expires,count=CASE WHEN window=excluded.window THEN count+1 ELSE 1 END', (digest, window, expires))
+    return retry_after if used + 1 == limit else 0
+
+
+MAIL_INTERVAL = 60
+
+
+def mail_wait(db, purpose, email, *, registering=False):
+    """Reserve a rolling interval, separately from fixed hourly budgets."""
+    stamp = now()
+    key = hashlib.sha256(f'mail-wait:{purpose}:{email}'.encode()).hexdigest()
+    row = db.execute('SELECT expires FROM rate_limits WHERE key=?', (key,)).fetchone()
+    if row and row['expires'] > stamp:
+        remaining = (row['expires'] - stamp + 999) // 1000
+        if registering:
+            return remaining
+        raise HTTPException(429, 'Письмо уже запрошено.', headers={'Retry-After': str(remaining)})
+    db.execute('INSERT OR REPLACE INTO rate_limits VALUES (?,-1,1,?)', (key, stamp + MAIL_INTERVAL * 1000))
+    return MAIL_INTERVAL
 
 
 def client_key(request):
@@ -182,8 +201,12 @@ def install_auth(app, settings):
         encoded = hash_password(body.password)
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
+            # Apply the same cooldown to all addresses, including duplicate registrations.
+            result = {'ok': True, 'message': 'Если регистрация возможна, письмо будет отправлено. Если аккаунт уже есть, используйте вход или восстановление пароля.'}
+            if settings.verify_email:
+                result['retryAfter'] = mail_wait(db, 'verify', email, registering=True)
             if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
-                return {'ok': True, 'message': 'Если регистрация возможна, письмо будет отправлено. Если аккаунт уже есть, используйте вход или восстановление пароля.'}
+                return result
             user_id = uid()
             db.execute('INSERT INTO users(id,email,name,password_hash,verified,created_at) VALUES (?,?,?,?,?,?)', (user_id, email, name, encoded, int(not settings.verify_email), now()))
             row = db.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone()
@@ -191,7 +214,7 @@ def install_auth(app, settings):
                 issue_token(db, row, 'verify')
             else:
                 set_session(db, response, user_id)
-        return {'ok': True, 'message': 'Если регистрация возможна, письмо будет отправлено. Если аккаунт уже есть, используйте вход или восстановление пароля.'}
+        return result
 
     @router.post('/login')
     def login(body: Credentials, request: Request, response: Response):
@@ -232,14 +255,15 @@ def install_auth(app, settings):
     def send_link(body: EmailInput, request: Request):
         email = email_address(body.email)
         purpose = 'reset' if request.url.path.endswith('forgot-password') else 'verify'
-        throttle(settings, purpose + '-ip:' + client_key(request), 10, 3600)
-        throttle(settings, purpose + '-email:' + email, 3, 3600)
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
+            ip_wait = consume_limit(db, purpose + '-ip:' + client_key(request), 10, 3600)
+            address_wait = consume_limit(db, purpose + '-email:' + email, 3, 3600)
+            wait = max(mail_wait(db, purpose, email), ip_wait, address_wait)
             row = db.execute('SELECT * FROM users WHERE email=? AND disabled=0', (email,)).fetchone()
             if row and (purpose == 'reset' or not row['verified']):
                 issue_token(db, row, purpose)
-        return {'ok': True, 'message': NOTICE}
+        return {'ok': True, 'message': NOTICE, 'retryAfter': wait}
 
     @router.post('/reset-password')
     def reset_password(body: ResetInput, request: Request):

@@ -462,7 +462,67 @@ def test_legacy_video_storage_conversion_and_removal(env, monkeypatch):
     assert client.get('/api/storage').json()['used'] == len(PDF)
 
 
-def test_failed_recognition_and_cancellation_release_temporary_video(env, monkeypatch):
+def test_failed_video_retries_use_original_deadline_and_delete_after_speech(env, monkeypatch):
+    client, settings, _, _ = env
+    cid = course(client)
+    success = False
+
+    def rpc(_settings, _service, endpoint, _body, **_kwargs):
+        if endpoint == '/providers/status':
+            return {'providers': [{'id': 'openai', 'connected': True}]}
+        assert endpoint == '/transcribe'
+        return {'text': 'Полная расшифровка лекции.' if success else 'Продолжение следует...'}
+
+    monkeypatch.setattr(worker, 'rpc', rpc)
+    route = '/api/jobs/' + submit(client, cid)
+    worker.run_recognition(settings, worker.claim(settings, 'speech'))
+    worker.collect_finished_media(settings, recovering=True)
+    job = client.get(route).json()
+    assert job['errorCode'] == 'NO_SPEECH' and job['canRetry'] and not job['retryNeedsVideo']
+    assert 86390000 < job['videoExpiresAt'] - now() <= 86400000
+    assert client.get('/api/assets/' + job['sourceAssetId']).status_code == 404
+    assert client.get('/api/storage').json()['temporary'] == len(VIDEO)
+    client.post(route + '/retry').raise_for_status()
+    worker.run_recognition(settings, worker.claim(settings, 'speech'))
+    assert client.get(route).json()['videoExpiresAt'] == job['videoExpiresAt']
+    success = True
+    client.post(route + '/retry').raise_for_status()
+    worker.run_recognition(settings, worker.claim(settings, 'speech'))
+    current = client.get(route).json()
+    assert current['transcriptAssetId'] and current['pdfAssetId'] == job['pdfAssetId']
+    assert 'videoExpiresAt' not in current and not list(settings.jobs.rglob('*.mp4'))
+
+
+def test_failed_recording_stays_private_and_role_revocation_drops_it(env, monkeypatch):
+    client, settings, _, editor = env
+    cid = course(client)
+    target = course(client, title='Другая категория')
+    share(client, cid, 'editor')
+    login(client, 'reader')
+
+    def rpc(_settings, _service, endpoint, _body, **_kwargs):
+        if endpoint == '/providers/status':
+            return {'providers': [{'id': 'openai', 'connected': True}]}
+        raise worker.JobError('STT_TIMEOUT', 'Сервис недоступен.')
+
+    monkeypatch.setattr(worker, 'rpc', rpc)
+    route = '/api/jobs/' + submit(client, cid)
+    worker.run_recognition(settings, worker.claim(settings, 'speech'))
+    job = client.get(route).json()
+    assert job['canRetry']
+    login(client)
+    url = '/api/assets/' + job['sourceAssetId']
+    assert client.get(url).status_code == 404
+    assert client.post(route + '/retry').status_code == 403
+    linked = note(client, cid, '[видео](' + url + ')')
+    assert client.put('/api/notes/' + linked['id'] + '/category', json={'courseId': target, 'path': ''}).status_code == 409
+    client.put(f"/api/courses/{cid}/members/{editor['id']}", json={'role': 'viewer'}).raise_for_status()
+    assert not list(settings.jobs.rglob('*.mp4'))
+    assert 'videoExpiresAt' not in client.get(route).json()
+    assert client.get('/api/storage').json()['temporary'] == 0
+
+
+def test_failed_recognition_expiry_and_cancellation_release_temporary_video(env, monkeypatch):
     client, settings, _, _ = env
     cid = course(client)
     restored = False
@@ -483,7 +543,14 @@ def test_failed_recognition_and_cancellation_release_temporary_video(env, monkey
     pdf = client.get(route).json()['pdfAssetId']
     worker.run_job(settings, worker.claim(settings))
     job = client.get('/api/jobs/' + failed).json()
-    assert job['status'] == 'failed' and job['errorCode'] == 'NO_SPEECH' and job['retryNeedsVideo'] and not job['canRetry']
+    assert job['status'] == 'failed' and job['errorCode'] == 'NO_SPEECH' and job['canRetry']
+    with connect(settings) as db:
+        db.execute("UPDATE jobs SET payload=json_set(payload,'$.videoExpiresAt',?) WHERE id=?", (now() - 1, failed))
+    expired = client.get(route).json()
+    assert expired['retryNeedsVideo'] and not expired['canRetry']
+    assert client.post(route + '/retry').status_code == 409
+    worker.expire_retry_videos(settings)
+    job = client.get(route).json()
     assert 'sourceAssetId' not in job and not list(settings.jobs.rglob('*.mp4'))
     assert client.get('/api/storage').json()['temporary'] == 0
 
@@ -569,7 +636,7 @@ def test_external_transcription_permissions_and_interrupted_archive(env, monkeyp
         db.execute("UPDATE jobs SET status='transcribing' WHERE id=?", (failed,))
     worker.recover_interrupted(settings)
     result = client.get('/api/jobs/' + failed).json()
-    assert result['errorCode'] == 'INTERRUPTED' and 'оплат' in result['error'] and result['retryNeedsVideo']
+    assert result['errorCode'] == 'INTERRUPTED' and 'оплат' in result['error'] and result['canRetry'] and not result['retryNeedsVideo']
     assert worker.claim_video_archive(settings) is None
     with connect(settings) as db:
         archived = job_json(db.execute('SELECT * FROM jobs WHERE id=?', (legacy,)).fetchone())

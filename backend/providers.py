@@ -4,8 +4,8 @@ from typing import Literal
 
 ProviderId = Literal['codex', 'claude', 'openai']
 GenerationProviderId = Literal[ProviderId, 'shared']
-SHARED_UNAVAILABLE = 'Общая модель недоступна. Выберите своё подключение или добавьте его в настройках.'
-SHARED_CHANGED = 'Настройки общей модели изменились. Откройте форму заново и проверьте выбор модели.'
+SHARED_UNAVAILABLE = 'Бесплатная модель недоступна. Выберите своё подключение или добавьте его в настройках.'
+SHARED_CHANGED = 'Настройки бесплатной модели изменились. Откройте форму заново и проверьте выбор модели.'
 OPENAI_BASE = 'https://api.openai.com/v1'
 ANTHROPIC_BASE = 'https://api.anthropic.com/v1'
 GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/openai'

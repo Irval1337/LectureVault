@@ -10,6 +10,16 @@ export type UploadNotice = { name: string } & (
   { status: 'failed'; message: string; formUrl: string; checkQueue?: boolean }
 )
 
+export function trackUpload(name: string, notify: (notice: UploadNotice) => void) {
+  let percent = 0
+  notify({ name, status: 'uploading', percent })
+  return (value: number) => {
+    if (value <= percent) return
+    percent = value
+    notify(value < 100 ? { name, status: 'uploading', percent } : { name, status: 'submitting', uploaded: true })
+  }
+}
+
 export function UploadPopup({ notice, dismiss }: { notice: UploadNotice; dismiss: () => void }) {
   const location = useLocation()
   const settled = notice.status === 'queued' || notice.status === 'failed'

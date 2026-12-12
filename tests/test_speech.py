@@ -153,7 +153,7 @@ def test_remote_chunks_cache_and_authorization(env, monkeypatch, upstream):
         assert service == settings.providers_url and path == '/speech/transcribe'
         if revoked:
             settings.stt_allowed_emails = set()
-        reply['body'] = {'text': f'Фрагмент номер {len(seen) + 1}.'}
+        reply['body'] = {'text': f'Фрагмент номер {len(seen) + 1}. Продолжение следует...'}
         return speech.transcribe_chunk(speech.SpeechChunk(**body))
 
     monkeypatch.setattr(worker, 'rpc', rpc)
@@ -186,6 +186,15 @@ def test_remote_chunks_cache_and_authorization(env, monkeypatch, upstream):
     stopped = process('en')
     assert stopped['errorCode'] == 'STT_FORBIDDEN' and len(seen) == 5
     assert 'transcriptAssetId' not in stopped
+
+
+def test_remote_speech_skips_digital_silence_but_keeps_quiet_audio(monkeypatch):
+    monkeypatch.setattr(transcript, 'STT_CHUNK_SECONDS', 1)
+    pcm = b'\x00\x00' * transcript.PCM_RATE + b'\x01\x00' * transcript.PCM_RATE
+    with wave.open(io.BytesIO(wav_bytes(pcm))) as stream:
+        silent, quiet = transcript.wav_chunks(stream)
+    assert silent == (None, 50)
+    assert quiet[0].startswith(b'RIFF') and quiet[1] == 100
 
 
 def test_wav_split_uses_pause_and_preserves_every_sample(monkeypatch):

@@ -1,5 +1,5 @@
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public field?: string, public code?: string, public confirmation?: string) { super(message) }
+  constructor(message: string, public status: number, public field?: string, public code?: string, public confirmation?: string, public retryAfter?: number) { super(message) }
 }
 
 export async function api<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
@@ -10,21 +10,23 @@ export async function api<T = unknown>(path: string, options: RequestInit = {}):
   if (!response.ok) {
     const result = await response.json().catch(() => ({}))
     const detail = result.detail
-    throw new ApiError(typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : response.status === 413 ? 'Файл превышает допустимый размер.' : 'Не удалось выполнить запрос. Проверьте введённые данные.', response.status, typeof detail?.field === 'string' ? detail.field : undefined, detail?.code, typeof detail?.confirmation === 'string' ? detail.confirmation : undefined)
+    throw new ApiError(typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : response.status === 413 ? 'Файл превышает допустимый размер.' : 'Не удалось выполнить запрос. Проверьте введённые данные.', response.status, typeof detail?.field === 'string' ? detail.field : undefined, detail?.code, typeof detail?.confirmation === 'string' ? detail.confirmation : undefined, Number(response.headers.get('Retry-After')) || undefined)
   }
   return response.json()
 }
 
-export function uploadJob(body: FormData, headers: Record<string, string>, progress: (percent: number) => void): Promise<{id: string}> {
+export function uploadJob<T>(path: string, body: FormData, headers: Record<string, string>, progress: (percent: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest()
-    request.open('POST', '/api/jobs')
+    request.open('POST', '/api' + path)
     request.responseType = 'json'
     request.setRequestHeader('X-LectureVault', '1')
     for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value)
     request.upload.onprogress = e => { if (e.lengthComputable) progress(Math.floor(100 * e.loaded / e.total)) }
     request.onload = () => {
-      if (request.status === 201 && request.response?.id) return resolve(request.response)
+      if ((request.status === 201 && request.response?.id) || (request.status === 200 && request.response?.ok)) {
+        return resolve(request.response)
+      }
       const detail = request.response?.detail
       reject(new ApiError(detail?.message || (typeof detail === 'string' ? detail : 'Не удалось загрузить материалы.'), request.status, detail?.field, detail?.code))
     }

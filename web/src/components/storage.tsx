@@ -1,3 +1,4 @@
+import { Loading } from './ui/loading'
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Download, FileText, Image, Video } from 'lucide-react'
@@ -53,7 +54,7 @@ function fileUses(group: Item[], notes: ReadonlyMap<string, Note>, jobs: Readonl
 }
 
 export function StorageSettings() {
-  const { notes, jobs, transcriptionProvider, transcriptionHost, transcriptionTarget, transcriptionAllowed } = useLibrary()
+  const { notes, jobs, transcriptionTarget, transcriptionAllowed } = useLibrary()
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const location = useLocation()
@@ -73,7 +74,7 @@ export function StorageSettings() {
     catch (error) { setError((error as Error).message) }
   }, [])
   useEffect(() => { void load() }, [load])
-  const processing = storage?.items.some(item => item.temporary || item.conversion === 'queued' || item.conversion === 'processing')
+  const processing = storage?.items.some(item => (item.temporary && item.inUse) || item.conversion === 'queued' || item.conversion === 'processing')
   useEffect(() => {
     if (!processing) return
     const timer = window.setInterval(() => void load(), 2500)
@@ -119,13 +120,13 @@ export function StorageSettings() {
     <h2>Хранилище</h2>
     {error && !action && <p role="alert" className="field-error">{error} {!storage && <button type="button" className="inline-action" onClick={() => void load()}>Повторить</button>}</p>}
     {notice && <p role="status" className="auth-notice">{notice}</p>}
-    {!storage && !error && <p role="status" className="field-hint">Загружаем данные хранилища…</p>}
+    {!storage && !error && <Loading />}
     {storage && <>
       <div className="storage-summary">
         <p><strong>{fileSize(storage.used)}</strong> из {fileSize(storage.limit)}</p>
         <span>Свободно {fileSize(Math.max(0, storage.limit - storage.used - storage.reserved))}</span>
         <ProgressMeter label="Использовано хранилища" value={storage.used + storage.reserved} max={storage.limit}/>
-        {storage.temporary > 0 && <p className="field-hint">Видео в обработке · {fileSize(storage.temporary)}</p>}
+        {storage.temporary > 0 && <p className="field-hint">Временные видео · {fileSize(storage.temporary)}</p>}
       </div>
       <p className="field-hint">Видео хранится во время распознавания. После обработки остаётся файл расшифровки.</p>
       <form className="storage-editor-limit" onSubmit={event => { event.preventDefault(); void saveEditorLimit() }}>
@@ -203,7 +204,7 @@ export function StorageSettings() {
       title={action?.type === 'archive' ? 'Оставить расшифровку?' : 'Удалить файл?'}
       description={action?.type === 'archive' ? existingTranscript ? 'Расшифровка TXT уже сохранена. LectureVault удалит исходное видео без отправки аудио на распознавание.' : 'LectureVault сохранит расшифровку в TXT, затем удалит исходное видео.' : action ? `${action.items[0].name} · Освободится ${fileSize(action.items[0].size)}.` : ''}>
       {action?.type === 'delete' && <p>{[...new Set(action.items.map(item => item.courseTitle))].join(', ')}{action.items.some(item => item.jobs.length) && ' · Файл исчезнет из связанных заданий.'}</p>}
-      {action?.type === 'archive' && !existingTranscript && <TranscriptionNotice transcriptionProvider={transcriptionProvider} transcriptionHost={transcriptionHost} transcriptionAllowed={transcriptionAllowed} retry={action.items[0].conversion === 'failed'}/>}
+      {archiveBlocked && <TranscriptionNotice />}
       <div className="dialog-actions">
         <Button variant="ghost" disabled={busy} onClick={() => { setAction(undefined); setError('') }}>Отмена</Button>
         <Button disabled={busy || archiveBlocked} onClick={() => void apply()}>{action?.type === 'archive' ? existingTranscript ? 'Оставить расшифровку' : 'Распознать видео' : 'Удалить файл'}</Button>

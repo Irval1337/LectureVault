@@ -145,6 +145,7 @@ try {
  await page.getByLabel('Повторите пароль').fill('A secure HTTPS acceptance password');
  await page.getByRole('button',{name:'Создать аккаунт',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Подтвердите email',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:/Отправить повторно через/})).toBeDisabled();
  const mailbox = await request.newContext(); let link;
  await expect.poll(async()=>{
    const list = await (await mailbox.get(process.env.MAIL_ORIGIN+'/api/v1/messages')).json();
@@ -155,7 +156,10 @@ try {
    } return false;
  },{timeout:30000}).toBe(true);
  expect(link.startsWith(process.env.HTTPS_ORIGIN+'/')).toBe(true);
- await page.goto(link); await page.getByRole('button',{name:'Подтвердить email',exact:true}).click();
+ await page.goto(link);
+ const confirmEmail = page.getByRole('button',{name:'Подтвердить email',exact:true});
+ await expect(confirmEmail).toBeEnabled();
+ await confirmEmail.click();
  await expect(page.getByRole('heading',{name:'Нет категорий',exact:true})).toBeVisible();
  const cookie = (await context.cookies()).find(c=>c.name==='__Host-lv_session');
  expect(cookie?.secure).toBe(true); expect(cookie?.httpOnly).toBe(true); expect(cookie?.sameSite).toBe('Strict'); expect(cookie?.path).toBe('/');

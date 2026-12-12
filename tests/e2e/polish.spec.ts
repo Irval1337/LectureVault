@@ -32,7 +32,7 @@ test('real users: owner adds by email, viewer is read-only, editor conflicts pre
   await b.getByRole('button', { name: 'Загрузить актуальную версию', exact: true }).click()
   await expect(b.getByLabel('Название заметки', { exact: true })).toHaveValue('Правка владельца')
   a.once('dialog', dialog => dialog.accept())
-  await a.getByLabel('Роль Участник', { exact: true }).selectOption('none')
+  await a.getByRole('button', { name: 'Убрать доступ для Участник' }).click()
   await expect(a.getByRole('dialog').getByText(accounts.reader.email, { exact: true })).toHaveCount(0)
   expect((await b.request.get(`/api/notes/${note.id}`)).status()).toBe(404)
   await aContext.close(); await bContext.close()

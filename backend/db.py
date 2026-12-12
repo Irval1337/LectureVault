@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import time
 import uuid
+from cryptography.fernet import Fernet
 
 from .config import Settings
 from .markdown_assets import references, rewrite
@@ -102,6 +103,30 @@ def load_or_create_secret(path, generate):
     return path.read_bytes()
 
 
+def auth_cipher(settings):
+    return Fernet((settings.secrets / 'auth' / 'encryption-key').read_bytes())
+
+
+def initialize_invites(db):
+    # Older links have only a digest. Preserve their original deadline and single use.
+    columns = {row['name'] for row in db.execute('PRAGMA table_info(course_invites)')}
+    legacy = bool(columns) and 'max_uses' not in columns
+    if legacy:
+        db.execute('ALTER TABLE course_invites RENAME TO single_use_invites')
+    db.execute('''CREATE TABLE IF NOT EXISTS course_invites (
+        course_id TEXT PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL UNIQUE, role TEXT NOT NULL, expires INTEGER,
+        max_uses INTEGER DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, encrypted_token BLOB)''')
+    if legacy:
+        db.execute('''INSERT INTO course_invites(course_id,digest,role,expires)
+            SELECT course_id,digest,role,expires FROM single_use_invites''')
+        db.execute('DROP TABLE single_use_invites')
+    db.execute('''CREATE TABLE IF NOT EXISTS invite_exclusions (
+        digest TEXT NOT NULL REFERENCES course_invites(digest) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY(digest,user_id))''')
+
+
 def initialize(settings: Settings):
     for directory in [settings.data, settings.data / 'assets', settings.jobs / 'blobs', settings.secrets]:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -110,7 +135,6 @@ def initialize(settings: Settings):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not load_or_create_secret(directory / 'runner-key', lambda: secrets.token_urlsafe(48).encode()).strip():
             raise RuntimeError(f'Empty runner key for {scope}. Restore the secret before starting.')
-    from cryptography.fernet import Fernet
     Fernet(load_or_create_secret(settings.secrets / 'auth' / 'encryption-key', Fernet.generate_key))
     with connect(settings) as db:
         db.execute('PRAGMA journal_mode=WAL')
@@ -132,9 +156,6 @@ def initialize(settings: Settings):
         CREATE TABLE IF NOT EXISTS courses (
           id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace TEXT NOT NULL,
           owner_id TEXT NOT NULL, created_at INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS course_invites (
-          course_id TEXT PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
-          digest TEXT NOT NULL UNIQUE, role TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS members (
           course_id TEXT REFERENCES courses(id), user_id TEXT NOT NULL,
           role TEXT CHECK(role IN ('editor','viewer')) NOT NULL,
@@ -221,6 +242,7 @@ def initialize(settings: Settings):
         CREATE INDEX IF NOT EXISTS job_sender_started ON jobs(created_by,started_at);
         ''')
         db.execute('BEGIN IMMEDIATE')
+        initialize_invites(db)
         note_columns = {row['name'] for row in db.execute('PRAGMA table_info(notes)')}
         if 'created_by' not in note_columns:
             db.execute('ALTER TABLE notes ADD COLUMN created_by TEXT')

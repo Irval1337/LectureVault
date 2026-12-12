@@ -49,18 +49,17 @@ export function IconPicker({ course, path = '' }: { course: Course; path?: strin
   </>
 }
 
-type NoteActionsProps = { note: Note; course: Course; children: ReactNode; tableRow?: boolean }
+type NoteActionsProps = { note: Note; course: Course; children?: ReactNode; tableRow?: boolean; toolbar?: boolean }
 
 export function NoteExportLinks({ id }: { id: string }) {
   const url = `/api/notes/${id}/export`
   return <>
     <Button asChild variant="ghost" size="sm"><a download href={url}>Скачать Markdown</a></Button>
     <Button asChild variant="ghost" size="sm"><a download href={url + '?format=zip'}>Markdown с файлами (.zip)</a></Button>
-    <small className="export-hint">Ссылки из сохранённого текста, PDF и расшифровка задания</small>
   </>
 }
 
-export function NoteActions({ note, course, children, tableRow }: NoteActionsProps) {
+export function NoteActions({ note, course, children, tableRow, toolbar }: NoteActionsProps) {
   const mover = useNoteMove()
   const current = [course.id, note.category].filter(Boolean).join('/')
   const [moveOpen, setMoveOpen] = useState(false)
@@ -97,6 +96,27 @@ export function NoteActions({ note, course, children, tableRow }: NoteActionsPro
     } catch (e) { library.reportError(e) }
   }
 
+  const menu = <>
+    <ActionMenu label={toolbar ? 'Действия заметки' : `Действия заметки «${note.title}»`}>
+      <Button asChild variant="ghost" size="sm"><Link to={url}>Открыть</Link></Button>
+      {writable && <Button asChild variant="ghost" size="sm"><Link to={url + '/edit'}>Редактировать</Link></Button>}
+      <NoteExportLinks id={note.id}/>
+      {canMove && <Button variant="ghost" size="sm" onClick={chooseCategory}>Переместить в категорию</Button>}
+      {canDeleteNote(course, note, session.user?.id) && <Button variant="ghost" size="sm" className="danger-action" onClick={() => void deleteNote()}>Удалить заметку</Button>}
+    </ActionMenu>
+    {moveOpen && <Dialog open={moveOpen} onOpenChange={open => { if (!saving) setMoveOpen(open) }} title="Переместить заметку" description={note.title}>
+      <form onSubmit={saveCategory}>
+        <label className="field-label" htmlFor={inputId}>Куда переместить</label>
+        <select id={inputId} value={destination} onChange={e => setDestination(e.target.value)}>
+          <CategoryOptions courses={destinations}/>
+        </select>
+        {error && <p className="field-error" role="alert">{error}</p>}
+        <div className="dialog-actions"><Button type="button" variant="ghost" disabled={saving} onClick={() => setMoveOpen(false)}>Отмена</Button><Button type="submit" disabled={saving || destination === current}>Переместить</Button></div>
+      </form>
+    </Dialog>}
+  </>
+  if (toolbar) return menu
+
   return <div className={`note-actions-row${tableRow ? ' note-list-row' : ''}`} role={tableRow ? 'row' : undefined}
     draggable={canMove} onDragStart={event => {
       if (!canMove || (event.target as Element).closest('.note-menu-cell, [role=dialog]')) {
@@ -120,24 +140,8 @@ export function NoteActions({ note, course, children, tableRow }: NoteActionsPro
     }}>
     {children}
     <div className="note-menu-cell" role={tableRow ? 'cell' : undefined}>
-      <ActionMenu label={`Действия заметки «${note.title}»`}>
-        <Button asChild variant="ghost" size="sm"><Link to={url}>Открыть</Link></Button>
-        {writable && <Button asChild variant="ghost" size="sm"><Link to={url + '/edit'}>Редактировать</Link></Button>}
-        <NoteExportLinks id={note.id}/>
-        {canMove && <Button variant="ghost" size="sm" onClick={chooseCategory}>Переместить в категорию</Button>}
-        {canDeleteNote(course, note, session.user?.id) && <Button variant="ghost" size="sm" className="danger-action" onClick={() => void deleteNote()}>Удалить заметку</Button>}
-      </ActionMenu>
+      {menu}
     </div>
-    {moveOpen && <Dialog open={moveOpen} onOpenChange={open => { if (!saving) setMoveOpen(open) }} title="Переместить заметку" description={note.title}>
-      <form onSubmit={saveCategory}>
-        <label className="field-label" htmlFor={inputId}>Куда переместить</label>
-        <select id={inputId} value={destination} onChange={e => setDestination(e.target.value)}>
-          <CategoryOptions courses={destinations}/>
-        </select>
-        {error && <p className="field-error" role="alert">{error}</p>}
-        <div className="dialog-actions"><Button type="button" variant="ghost" disabled={saving} onClick={() => setMoveOpen(false)}>Отмена</Button><Button type="submit" disabled={saving || destination === current}>Переместить</Button></div>
-      </form>
-    </Dialog>}
   </div>
 }
 
@@ -162,7 +166,7 @@ export function childFolders(root: Course, parent: string) {
   return (root.folders ?? []).filter(path => path.split('/').slice(0, -1).join('/') === parent)
 }
 
-export type CategoryAction = 'rename' | 'remove-level' | 'delete'
+export type CategoryAction = 'rename' | 'remove-level' | 'delete' | 'access'
 export type ManageCategory = (course: Course, path: string, action: CategoryAction) => void
 
 export function CategoryMenu({ course, path = '', label, manage, children }: {
@@ -171,6 +175,7 @@ export function CategoryMenu({ course, path = '', label, manage, children }: {
   const mover = useNoteMove()
   return <ActionMenu label={label}>
     {children}
+    {children && <Button size="sm" variant="ghost" onClick={() => manage(course,path,'access')}>Доступ</Button>}
     {course.role === 'owner' && <>
       <Button size="sm" variant="ghost" onClick={() => manage(course,path,'rename')}>Переименовать</Button>
       {mover.canRelocate({ course, path }) &&

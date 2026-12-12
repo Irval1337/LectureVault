@@ -1,3 +1,4 @@
+import { Loading } from './ui/loading'
 import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
@@ -197,6 +198,9 @@ function CrepeEditor({ initial, noteId, settingsSlot, onChange, onReady, onError
       theme(); stopTheme = subscribeTheme(theme)
       const view = crepe.editor.action(ctx => ctx.get(editorViewCtx))
       host.current?.querySelector('.milkdown-top-bar')?.setAttribute('id', toolbarId)
+      // Let Milkdown append its editable paragraph after a final code block,
+      // table or list before taking the snapshot used to detect user edits.
+      view.dispatch(view.state.tr.setMeta('addToHistory', false))
       listObserver = exposeListItems(view.dom)
       lastDoc = view.state.doc
       initialDoc = lastDoc
@@ -257,7 +261,7 @@ export default function NoteEditor(props: EditorProps) {
     void pending?.then(() => { if (mounted) setPending(undefined) })
     return () => { mounted = false }
   }, [pending])
-  if (pending) return <p className="field-hint" role="status">Завершаем сохранение заметки…</p>
+  if (pending) return <Loading label="Сохранение заметки" />
   if (!props.canEdit) return <ReadOnlyNote note={props.note} prefix={prefix}/>
   return <EditableNote {...props} prefix={prefix} draftKey={draftKey} />
 }
@@ -478,7 +482,7 @@ function EditableNote({ note, canEdit, ownsCourse, prefix, draftKey: key }: Edit
       <Button variant="ghost" size="sm" disabled={saving} onClick={() => setHistoryOpen(true)}><History size={15} />История версий</Button>
       <Button size="sm" disabled={saving || !ready} onClick={() => void save()}><Save size={15} />{mergeBase ? 'Сохранить объединённый текст' : 'Сохранить'}</Button>
     </div>
-    {historyOpen && <NoteHistory noteId={note.id} onClose={() => setHistoryOpen(false)} onRestore={restoreVersion} />}
+    {historyOpen && <NoteHistory noteId={note.id} saved={{ ...saved, revision }} onClose={() => setHistoryOpen(false)} onRestore={restoreVersion} />}
     {copies.length > 0 && <details className="editor-draft-copies">
       <summary>Локальные черновики ({copies.length}){copies[0].draft.updatedAt ? ' · ' + new Date(copies[0].draft.updatedAt).toLocaleString('ru-RU') : ''}</summary>
       <p className="field-hint">Эти копии остались в браузере. Открытая копия появится в редакторе и будет сохранена на сервере по кнопке «Сохранить».</p>
@@ -505,7 +509,7 @@ function EditableNote({ note, canEdit, ownsCourse, prefix, draftKey: key }: Edit
       <textarea readOnly aria-label="Markdown на сервере" value={mergeBase.markdown} rows={6}/>
       <p className="field-hint">Перенесите нужные изменения в свой черновик. Кнопка «Сохранить объединённый текст» отправит его как следующую версию.</p>
     </section>}
-    {!ready && <p role="status" className="field-hint">Открываем редактор…</p>}
+    {!ready && <Loading />}
     <TabBar label="Режим редактора" panelId="note-editor-panel" value={mode} onValueChange={value => {
       if (value === mode) return
       const current = readEditor.current?.() ?? markdown

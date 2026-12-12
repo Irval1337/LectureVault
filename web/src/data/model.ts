@@ -1,5 +1,5 @@
 export type Workspace = 'personal' | 'shared'
-export const PROVIDER_NAMES = { codex: 'Codex', claude: 'Claude Code', openai: 'Свой API', shared: 'Общая модель' } as const
+export const PROVIDER_NAMES = { codex: 'Codex', claude: 'Claude Code', openai: 'Свой API', shared: 'Бесплатная модель' } as const
 export type ProviderId = keyof typeof PROVIDER_NAMES
 export type Course = { folders?: string[]; folderIcons?: Record<string,string>; icon?: string; id: string; title: string; workspace: Workspace; createdAt: number; ownerId?: string; ownerName?: string; role?: 'owner' | 'editor' | 'viewer' }
 export type Note = { category?: string; id: string; courseId: string; title: string; markdown: string; createdAt: number; jobId?: string | null; contentLoaded?: boolean; serverRevision?: number; revision?: number; origin?: 'manual' | 'generated'; isMock?: boolean; updatedAt?: number; createdBy?: string | null }
@@ -12,9 +12,11 @@ export type JobInput = { category?: string;
   preset: 'lecture' | 'seminar'; length: 'short' | 'medium' | 'detailed'; instructions: string;
   targetWords?: number; slideLimit?: number | null; apiBase?: string; sharedTarget?: string; pdfName?: string; timestamps: boolean; mode?: 'mock' | 'real'; language?: 'ru' | 'en' | 'auto'; sourceAssetId?: string; pdfAssetId?: string; provider?: ProviderId; model?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'
 }
-export type Job = JobInput & { canRetry?: boolean; retryNeedsVideo?: boolean; transcriptAssetId?: string; effortApplied?: boolean; transcriptReused?: boolean; slidesReused?: boolean; slideTextCondensed?: number; slidesPartial?: boolean; recognitionPercent?: number; stageStartedAt?: number; failedStage?: JobStatus; id: string; status: JobStatus; createdAt: number; startedAt?: number; completedAt?: number; attempt: number; createdBy?: string; error?: string; errorCode?: string; noteId?: string }
+export type Job = JobInput & { canRetry?: boolean; videoExpiresAt?: number; retryNeedsVideo?: boolean; transcriptAssetId?: string; effortApplied?: boolean; transcriptReused?: boolean; slidesReused?: boolean; slideTextCondensed?: number; slidesPartial?: boolean; recognitionPercent?: number; stageStartedAt?: number; failedStage?: JobStatus; id: string; status: JobStatus; createdAt: number; startedAt?: number; completedAt?: number; attempt: number; createdBy?: string; error?: string; errorCode?: string; noteId?: string }
 export function reuseMaterialsUrl(job: Pick<Job, 'id' | 'courseId' | 'category'>) {
-  return '/new?' + new URLSearchParams({ fromJob: job.id, course: job.courseId, folder: job.category ?? '' })
+  const query = new URLSearchParams({ fromJob: job.id, course: job.courseId })
+  if (job.category) query.set('folder', job.category)
+  return '/new?' + query
 }
 export type Transcription = { transcriptionProvider?: 'local' | 'openrouter' | 'openai'; transcriptionHost?: string; transcriptionTarget?: string; transcriptionAllowed?: boolean }
 export type AppState = Transcription & { version: 1; courses: Course[]; notes: Note[]; jobs: Job[]; expandedCourses: string[]; readerTheme: 'dark' | 'light' }
@@ -37,7 +39,6 @@ export const isQueued = (job: Job) => job.status === 'queued' || job.status === 
 
 export function slidePolicy(limit: number | null | undefined) {
   if (limit === null) return 'Без ограничения'
-  if (limit === 0) return 'Только PDF'
-  if (limit === 3) return 'Только ключевые · до 3'
-  return `По теме · до ${limit ?? 6}`
+  if (limit === 0) return 'Без иллюстраций'
+  return `До ${limit ?? 6}`
 }

@@ -1,3 +1,4 @@
+import { PasswordInput } from './ui/password-input'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { Settings2 } from 'lucide-react'
@@ -47,15 +48,21 @@ export const defaultGeneration: GenerationOptions = { provider: 'codex', model: 
 const endpoints = ['https://api.openai.com/v1', 'https://api.anthropic.com/v1', 'https://openrouter.ai/api/v1', 'https://generativelanguage.googleapis.com/v1beta/openai', 'http://host.docker.internal:11434/v1']
 const endpointNames = ['OpenAI', 'Anthropic', 'OpenRouter', 'Gemini', 'Ollama']
 
-export function ProviderConnections({ small = false, account = false }: { small?: boolean; connectProvider?: Provider['id']; account?: boolean }) {
+export function ProviderConnections() {
   const session = useSession()
-  return <NavLink className={() => small ? 'inline-action' : 'help-link account-trigger'} to={account ? '/settings' : '/settings#connections'} title={account ? 'Настройки аккаунта' : undefined}>
-    {account ? <><span className="account-name">{session.user?.name}</span><Settings2 size={15} aria-hidden="true" /><span className="sr-only">Настройки</span></> : 'Настроить подключения'}
+  return <NavLink className={() => 'help-link account-trigger'} to="/settings" title="Настройки аккаунта">
+    <span className="account-name">{session.user?.name}</span><Settings2 size={15} aria-hidden="true" /><span className="sr-only">Настройки</span>
   </NavLink>
 }
 
+export function ConnectionLink({ state }: { state?: { fromGeneration: boolean; generationSearch: string } }) {
+  return <Link className="icon-action" to="/settings#connections" state={state} title="Настроить подключения" aria-label="Настроить подключения">
+    <Settings2 size={16} />
+  </Link>
+}
+
 export function ConnectionSettings() {
-  const { transcriptionProvider, transcriptionHost, transcriptionAllowed } = useLibrary()
+  const { transcriptionHost, transcriptionAllowed } = useLibrary()
   const [catalog, setCatalog] = useState<Catalog>({ providers: [] })
   const { providers } = catalog
   const personal = providers.filter(p => p.id !== 'shared')
@@ -139,24 +146,24 @@ export function ConnectionSettings() {
   const waiting = codex && ['starting', 'waiting'].includes(codex.login.status)
   return <section id="connections" className="settings-section connection-settings">
     <h2 className="sr-only">Подключения</h2>
-    <TranscriptionNotice transcriptionProvider={transcriptionProvider} transcriptionHost={transcriptionHost} transcriptionAllowed={transcriptionAllowed}/>
+    {transcriptionHost && <p className="field-hint">Распознавание речи · {transcriptionHost}</p>}
+    {transcriptionAllowed === false && <TranscriptionNotice />}
     <div className="provider-connections">
       {!providers.length && !error && <p role="status" className="field-hint">Проверяем подключения…</p>}
       {providers.length > 0 && <>
         {(shared || catalog.preferredProvider || personal.some(p => p.connected)) ? <div className="provider-priority">
           <label className="field-label" htmlFor="preferred-provider">Провайдер по умолчанию</label>
           <select id="preferred-provider" disabled={!!busy} value={priority} onChange={event => void savePreference(event.target.value as ProviderId)}>
-            {priority === 'shared' && !shared && <option value="shared" disabled>Общая модель · недоступна</option>}
+            {priority === 'shared' && !shared && <option value="shared" disabled>Бесплатная модель · недоступна</option>}
             {providers.map(item => <option key={item.id} value={item.id} disabled={!item.connected && item.id !== 'shared'}>
               {item.name}{item.connected ? '' : item.id === 'shared' ? ' · недоступна' : ' · не подключён'}
             </option>)}
           </select>
-          <p className="field-hint">Для отдельного конспекта можно выбрать другое подключение. Автоматического переключения нет.</p>
           {preferenceNotice && <p className="auth-notice" role="status">{preferenceNotice}</p>}
         </div> : <p className="field-hint">Для генерации конспектов подключите Codex, Claude Code или свой API.</p>}
         {shared && <div className="provider-row shared-provider">
           <div className="provider-heading"><strong>{shared.name}</strong>
-            <span role="status" className={shared.connected ? 'provider-connected' : ''}>{shared.connected ? 'Бесплатно' : 'Недоступна'}</span>
+            <span role="status" className={shared.connected ? 'provider-connected' : ''}>{shared.connected ? 'Доступна' : 'Недоступна'}</span>
           </div>
           <div className="provider-description"><SharedDetails provider={shared}/></div>
         </div>}
@@ -200,7 +207,7 @@ export function ConnectionSettings() {
           <input id="provider-base" type="url" value={baseUrl} onChange={event => { setBaseUrl(event.target.value); setApiKey('') }} maxLength={500} required />
         </>}
         <label className="field-label" htmlFor="provider-api-key">API-ключ</label>
-        <input id="provider-api-key" type="password" value={apiKey} autoComplete="off" spellCheck={false} maxLength={512} onChange={event => setApiKey(event.target.value)} />
+        <PasswordInput id="provider-api-key" description="ключ API" value={apiKey} autoComplete="off" spellCheck={false} maxLength={512} onChange={event => setApiKey(event.target.value)} />
         {activeDialog === 'openai' && baseUrl.startsWith('http://') && <p className="field-hint">Для локального сервера без авторизации оставьте ключ пустым. Адрес должен быть разрешён владельцем LectureVault.</p>}
         {activeDialog === 'openai' && baseUrl.replace(/\/+$/, '') === endpoints[1] && <><label className="field-label" htmlFor="api-workspace">Anthropic Workspace ID · при необходимости</label><input id="api-workspace" value={workspace} maxLength={100} onChange={event => setWorkspace(event.target.value)}/></>}
         <div className="dialog-actions"><Button type="button" variant="ghost" onClick={closeDialog}>Отмена</Button><Button size="sm" disabled={(activeDialog === 'claude' ? !apiKey.trim() : !baseUrl.trim()) || !!busy} type="submit">Сохранить подключение</Button></div>
@@ -208,7 +215,7 @@ export function ConnectionSettings() {
       {error && !reauth && <p role="alert" className="field-error">{error}</p>}
     </Dialog>
     <Dialog open={reauth} onOpenChange={value => { setReauth(value); if (!value) { setPassword(''); pending.current = null } }} title="Подтвердите пароль" description="Для изменения подключения введите пароль LectureVault.">
-      <form className="auth-form" onSubmit={confirmPassword}><label className="field-label" htmlFor="reauth-password">Пароль LectureVault</label><input id="reauth-password" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required />{error && <p role="alert" className="field-error">{error}</p>}<Button disabled={!!busy} type="submit">Продолжить</Button></form>
+      <form className="auth-form" onSubmit={confirmPassword}><label className="field-label" htmlFor="reauth-password">Пароль LectureVault</label><PasswordInput id="reauth-password" description="пароль LectureVault" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required />{error && <p role="alert" className="field-error">{error}</p>}<Button disabled={!!busy} type="submit">Продолжить</Button></form>
     </Dialog>
   </section>
 }
@@ -272,19 +279,18 @@ export function ProviderOptions({ value, onChange, onRefresh, onAvailabilityChan
     <div className="provider-picker">
       <div className="field-label-row">
         <label className="field-label" htmlFor="generation-provider">Провайдер</label>
-        {provider?.connected && <Link className="inline-action" to="/settings#connections" state={settingsState}>Настроить подключения</Link>}
+        {provider?.connected && <ConnectionLink state={settingsState}/>}
       </div>
       <select id="generation-provider" disabled={!catalog} value={value.provider}
         onChange={event => selectProvider(event.target.value as ProviderId)}>
         {!provider && <option value={value.provider} disabled>{catalog ? PROVIDER_NAMES[value.provider] + ' · недоступно' : 'Проверяем подключения…'}</option>}
-        {providers.map(item => <option key={item.id} value={item.id}>{item.name}{item.id === 'shared' && (item.connected ? ' · бесплатно' : ' · недоступна')}</option>)}
+        {providers.map(item => <option key={item.id} value={item.id}>{item.name}{item.id === 'shared' && !item.connected && ' · недоступна'}</option>)}
       </select>
       {provider?.id === 'shared' && <div className="field-hint">
         <SharedDetails provider={provider}/>
-        {provider.connected && <p>Провайдер получит расшифровку, инструкции и {model?.supportsImages ? 'страницы PDF' : 'текст PDF'}.</p>}
       </div>}
       {catalog && !provider?.connected && <p className="field-hint provider-links">
-        {value.provider === 'shared' && !provider && 'Общая модель недоступна.'}
+        {value.provider === 'shared' && !provider && 'Бесплатная модель недоступна.'}
         {value.provider !== 'shared' && !providers.some(p => p.connected) && 'Для генерации нужен аккаунт или API-ключ.'}
         <Link className="inline-action" to="/settings#connections" state={settingsState}>Подключить в настройках</Link>
         {value.provider === 'shared' && <button type="button" className="inline-action" onClick={onRefresh}>Обновить статус</button>}

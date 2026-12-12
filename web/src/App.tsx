@@ -1,6 +1,7 @@
+import { Loading } from './components/ui/loading'
 import { Component, Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Download, FileInput, FileText, FileX, Folder, ListOrdered, LoaderCircle, PanelLeftClose, Plus, Search, Upload, X, XCircle } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Download, FileInput, FileText, FileX, Folder, ListOrdered, LoaderCircle, PanelLeftClose, Plus, RotateCcw, Search, Upload, Users, X, XCircle } from 'lucide-react'
 import { Button } from './components/ui/button'
 import { Brand } from './components/brand'
 import { ActionMenu, openRowActions } from './components/ui/action-menu'
@@ -8,7 +9,7 @@ import { Dialog } from './components/ui/dialog'
 import { TabBar } from './components/ui/tab-bar'
 import { PageHeading } from './components/ui/page-heading'
 import { ProgressMeter } from './components/ui/progress-meter'
-import { UploadPopup, type UploadNotice } from './components/upload-popup'
+import { trackUpload, UploadPopup, type UploadNotice } from './components/upload-popup'
 import { ActivityRail, WorkspaceHeader, ReaderActions, ReaderInspector } from './components/workspace'
 import { library, useLibrary, useLibraryActionError, useLibrarySyncError, useSession } from './data/store'
 import { ApiError } from './data/api'
@@ -20,14 +21,14 @@ import { editorPath, notePath, noteRoute } from './lib/routes'
 import { CourseIcon, IconPicker, DirectoryRow, CategoryMenu, type CategoryAction, NoteActions, NoteBranches, CategoryOptions, childFolders, folderLink } from './components/organization'
 import { CategoryDropArea, CategoryExplorer, NoteMoveProvider } from './components/note-move'
 import { CourseMembers } from './components/course-members'
-import { ProviderConnections } from './components/providers'
+import { ConnectionLink, ProviderConnections } from './components/providers'
 const NoteEditor = lazy(() => import('./components/editor'))
 const MarkdownImportPage = lazy(() => import('./components/import-markdown'))
 import { initializeTheme, ThemeButton } from './components/theme'
 import { Invitation } from './components/invitation'
 import { Presentation } from './components/presentation'
 import { SettingsPage } from './components/settings'
-import { canDeleteNote, slidePolicy, reuseMaterialsUrl, PROVIDER_NAMES, isActive, isQueued, LENGTH_LABELS, STAGES, STATUS_LABELS, type AppState, type Course, type Job, type Note } from './data/model'
+import { slidePolicy, reuseMaterialsUrl, PROVIDER_NAMES, isActive, isQueued, LENGTH_LABELS, STAGES, STATUS_LABELS, type AppState, type Course, type Job, type Note } from './data/model'
 import { formatDate, plural } from './lib/utils'
 import { QuartzArticle, QuartzToc } from './components/reader'
 
@@ -54,6 +55,7 @@ export default function App() {
   const session = useSession()
   const generationDraft = useMemo<{ current: GenerationDraft }>(() => ({ current: {} }), [session.user?.id])
   const [uploadNotice, setUploadNotice] = useState<UploadNotice>()
+  const uploading = uploadNotice?.status === 'uploading' || uploadNotice?.status === 'submitting'
   const [newDialog, setNewDialog] = useState(false)
   const [newCourseId, setNewCourseId] = useState('')
   const [newIntent, setNewIntent] = useState<'manual' | 'generate'>('generate')
@@ -86,7 +88,9 @@ export default function App() {
   const searchTimer = useRef<number | undefined>(undefined)
   const [courseTitle, setCourseTitle] = useState('')
   const [folderParent, setFolderParent] = useState<{root: Course; path: string} | null>(null)
-  const [categoryChange, setCategoryChange] = useState<{root: Course; path: string; action: CategoryAction} | null>(null)
+  const [categoryChange, setCategoryChange] = useState<{root: Course; path: string; action: Exclude<CategoryAction, 'access'>} | null>(null)
+  const [sharing, setSharing] = useState<{id: string; inherited: boolean}>()
+  const sharingCourse = sharing && state.courses.find(course => course.id === sharing.id)
   const [categoryBusy, setCategoryBusy] = useState(false)
   const [courseError, setCourseError] = useState('')
   const {id: routeNoteId, editing: isEditing} = noteRoute(location.pathname)
@@ -240,6 +244,10 @@ export default function App() {
 
   function manageCategory(root: Course, path: string, action: CategoryAction) {
     setMobileNav(false)
+    if (action === 'access') {
+      setSharing({id: root.id, inherited: !!path})
+      return
+    }
     setCourseError('')
     setCourseTitle(path.split('/').at(-1) || root.title)
     setCategoryChange({root,path,action})
@@ -285,7 +293,7 @@ export default function App() {
         return <div className="course-tree" key={course.id}><CategoryDropArea course={course} onExpand={() => { if (!expanded) toggleCourse(course.id) }} onContextMenu={event => { event.preventDefault(); openRowActions(event.currentTarget, {x:event.clientX, y:event.clientY}) }} onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); openRowActions(event.currentTarget) } }} className={`course-tree-row ${activeCourse?.id === course.id && !activeNote && !activePath ? 'is-current' : ''}`}><button className="tree-toggle" aria-label={`${expanded ? 'Свернуть' : 'Развернуть'} категорию ${course.title}`} aria-expanded={expanded} onClick={() => toggleCourse(course.id)}>{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button><Link draggable={false} to={`${basePath}/courses/${course.id}`} className="course-tree-link" title={course.title}><CourseIcon course={course} open={expanded}/><span>{course.title}</span></Link><CategoryMenu course={course} manage={manageCategory} label={`Действия: ${course.title}`}><Button size="sm" variant="ghost" onClick={() => { setMobileNav(false); navigate(`/courses/${course.id}`) }}>Открыть категорию</Button>{course.role !== 'viewer' && <Button size="sm" variant="ghost" onClick={() => startNew(course.id,'')}>Добавить заметку</Button>}{course.role !== 'viewer' && <Button size="sm" variant="ghost" onClick={() => addFolder(course,'')}>Создать подкатегорию</Button>}</CategoryMenu></CategoryDropArea>{expanded && <div className="tree-children"><NoteBranches index={index} course={course} search={search} selected={activeCourse?.id === course.id ? activePath : ''} manage={manageCategory} addFolder={addFolder} startNew={startNew}/></div>}</div>
       })}
     </CategoryExplorer>
-    <div className="sidebar-bottom">{<><div className="account-tools"><ProviderConnections account /><ThemeButton /></div>{library.hasLegacy() && imported === undefined && <button className="help-link" onClick={() => { void library.importLocal().then(setImported).catch(library.reportError) }}>Импортировать локальные категории и заметки</button>}{imported !== undefined && <p className="field-hint" role="status">Добавлено заметок — {imported}. Исходная копия в браузере сохранена.</p>}</>}</div>
+    <div className="sidebar-bottom">{<><div className="account-tools"><ProviderConnections /><ThemeButton /></div>{library.hasLegacy() && imported === undefined && <button className="help-link" onClick={() => { void library.importLocal().then(setImported).catch(library.reportError) }}>Импортировать локальные категории и заметки</button>}{imported !== undefined && <p className="field-hint" role="status">Добавлено заметок — {imported}. Исходная копия в браузере сохранена.</p>}</>}</div>
   </>
 
   return <NoteMoveProvider courses={courses}>
@@ -295,19 +303,19 @@ export default function App() {
       <aside id="course-navigator" className="sidebar left desktop-sidebar">{sidebar}</aside>
       <main className={`center main-content ${activeNote ? 'reader-page' : activeCourse ? 'category-page' : 'section-page'}`} id="main-content">
         <WorkspaceHeader label={activeNote ? `${activeNote.title}.md` : isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека'} mode={activeNote ? isEditing ? 'Редактирование' : 'Чтение' : ''} onOpenNavigation={() => setMobileNav(true)} breadcrumbs={activeCourse && activePath && (activeNote || activePath.includes('/')) ? <PathMenu course={activeCourse} path={activePath} reading={!!activeNote}/> : isQueue || isSettings ? <span className="global-location">LectureVault</span> : <><Link to={basePath || '/'}>Библиотека</Link>{activeCourse && <><ChevronRight size={12} />{activeNote || activePath ? <Link to={folderLink(activeCourse.id)}>{activeCourse.title}</Link> : <span aria-current="page" title={activeCourse.title}>{activeCourse.title}</span>}
-          {activePath.split('/').filter(Boolean).map((name,i,parts) => <Fragment key={i}><ChevronRight size={12}/>{!activeNote && i === parts.length - 1 ? <span aria-current="page" title={name}>{name}</span> : <Link title={name} to={folderLink(activeCourse.id,parts.slice(0,i+1).join('/'))}>{name}</Link>}</Fragment>)}</>}{!activeCourse && (isNew || isImport || isQueue || isSettings) && <><ChevronRight size={12} /><span>{isNew ? 'Новый конспект' : isImport ? 'Импорт Markdown' : isSettings ? 'Настройки' : 'Очередь заданий'}</span></>}</>} actions={activeNote?.contentLoaded && !isEditing ? <ReaderActions note={activeNote} contextAvailable={hasReaderContext} onEdit={activeCourse?.role === 'owner' || activeCourse?.role === 'editor' ? () => navigate(`/notes/${activeNote.id}/edit`) : undefined} onDelete={canDeleteNote(activeCourse, activeNote, session.user?.id) ? () => { if (window.confirm('Удалить эту заметку? Это действие нельзя отменить.')) void library.deleteNote(activeNote.id).then(() => navigate(folderLink(activeNote.courseId, activeNote.category))).catch(library.reportError) } : undefined} contextOpen={contextOpen} onToggleContext={() => setContextOpen(!contextOpen)} /> : undefined} />
+          {activePath.split('/').filter(Boolean).map((name,i,parts) => <Fragment key={i}><ChevronRight size={12}/>{!activeNote && i === parts.length - 1 ? <span aria-current="page" title={name}>{name}</span> : <Link title={name} to={folderLink(activeCourse.id,parts.slice(0,i+1).join('/'))}>{name}</Link>}</Fragment>)}</>}{!activeCourse && (isNew || isImport || isQueue || isSettings) && <><ChevronRight size={12} /><span>{isNew ? 'Новый конспект' : isImport ? 'Импорт Markdown' : isSettings ? 'Настройки' : 'Очередь заданий'}</span></>}</>} actions={activeNote?.contentLoaded && activeCourse && !isEditing ? <ReaderActions note={activeNote} course={activeCourse} contextAvailable={hasReaderContext} onEdit={activeCourse?.role === 'owner' || activeCourse?.role === 'editor' ? () => navigate(`/notes/${activeNote.id}/edit`) : undefined} contextOpen={contextOpen} onToggleContext={() => setContextOpen(!contextOpen)} /> : undefined} />
         {syncError && <div className="storage-error" role="alert">{syncError} <button type="button" className="inline-action" onClick={() => void library.tick()}>Обновить список</button></div>}
         {actionError && <div className="storage-error" role="alert">{actionError} <button type="button" className="inline-action" onClick={library.dismissError}>Закрыть сообщение</button></div>}
         <div className="content-body">
           <RouteBoundary key={location.pathname}><Routes>
-            <Route path="/invite" element={<Invitation />} />
+            <Route path="/invite" element={<Invitation key={location.hash} />} />
             <Route path="/" element={<LibraryPage clearSearch={() => {setSearch(''); focusSearch()}} manage={manageCategory} addFolder={addFolder} state={state} courses={courses} search={search} createCourse={() => openCourseDialog()} startNew={startNew} />} />
             <Route path="/courses/:id" element={<CoursePage manage={manageCategory} state={state} startNew={startNew} addFolder={addFolder} />} />
-            <Route path="/new" element={<CreateNotePage key={new URLSearchParams(location.search).get('fromJob') ?? 'new'} draftRef={generationDraft} notifyUpload={setUploadNotice} state={state} createCourse={() => { setNewIntent('generate'); openCourseDialog(true) }} />} />
-            <Route path="/import" element={<Suspense fallback={<p role="status">Открываем импорт…</p>}><MarkdownImportPage state={state}/></Suspense>} />
+            <Route path="/new" element={<CreateNotePage uploading={uploading} key={new URLSearchParams(location.search).get('fromJob') ?? 'new'} draftRef={generationDraft} notifyUpload={setUploadNotice} state={state} createCourse={() => { setNewIntent('generate'); openCourseDialog(true) }} />} />
+            <Route path="/import" element={<Suspense fallback={<Loading />}><MarkdownImportPage state={state}/></Suspense>} />
             <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/queue" element={<QueuePage state={state} startNew={() => navigate('/new')} />} />
-            <Route path={editorPath} element={<NoteRoute note={activeNote} editing>{activeNote && (activeCourse ? <Suspense fallback={<p role="status">Открываем редактор…</p>}><NoteEditor key={activeNote.id} note={activeNote} canEdit={activeCourse.role === 'owner' || activeCourse.role === 'editor'} ownsCourse={activeCourse.role === 'owner'} /></Suspense> : <p role="status">Ожидаем сведения о правах на редактирование категории.</p>)}</NoteRoute>} />
+            <Route path="/queue" element={<QueuePage uploading={uploading} notifyUpload={setUploadNotice} state={state} startNew={() => navigate('/new')} />} />
+            <Route path={editorPath} element={<NoteRoute note={activeNote} editing>{activeNote && (activeCourse ? <Suspense fallback={<Loading />}><NoteEditor key={activeNote.id} note={activeNote} canEdit={activeCourse.role === 'owner' || activeCourse.role === 'editor'} ownsCourse={activeCourse.role === 'owner'} /></Suspense> : <Loading />)}</NoteRoute>} />
             <Route path={notePath} element={<NoteRoute note={activeNote}>{activeNote && <ReaderPage note={activeNote} state={state} entries={entries} onOutline={updateOutline} />}</NoteRoute>} />
             <Route path="*" element={<NotFound />} />
           </Routes></RouteBoundary>
@@ -336,6 +344,7 @@ export default function App() {
         <div className="dialog-actions"><Button type="button" variant="ghost" disabled={categoryBusy} onClick={() => setCourseDialog(false)}>Отмена</Button><Button type="submit" disabled={categoryBusy}>{folderParent ? 'Создать подкатегорию' : 'Создать категорию'}</Button></div>
       </form>
     </Dialog>
+    {sharing && sharingCourse && <CourseMembers key={sharingCourse.id} course={sharingCourse} inherited={sharing.inherited} onClose={() => setSharing(undefined)}/>}
     <Dialog open={!!categoryChange} onOpenChange={open => { if (!open && !categoryBusy) setCategoryChange(null) }}
       className="category-change-dialog" title={categoryChange?.action === 'rename' ? 'Переименовать категорию' : categoryChange?.action === 'delete' ? 'Удалить категорию?' : 'Объединить с родителем?'} description="">
       {categoryChange && <form className="course-form" onSubmit={submitCategoryChange}>
@@ -403,7 +412,7 @@ function LibraryPage({ state, courses, search, clearSearch, createCourse, startN
   </div>
   return <div className="library-sheet">
     <PageHeading title="Библиотека" description={courses.length ? `${plural(categoryCount, ['категория', 'категории', 'категорий'])} · ${plural(notes.length, ['заметка', 'заметки', 'заметок'])}` : undefined} action={courses.length > 0 && <div className="page-actions"><Button variant="outline" size="sm" onClick={createCourse}>Создать категорию</Button>{courses.some(c => c.role !== 'viewer') && <Button size="sm" onClick={() => startNew()}><Plus size={14}/>Добавить заметку</Button>}</div>} />
-    {!courses.length ? <div className="library-empty"><span className="folder-symbol"><Folder size={22}/></span><div><h2>Нет категорий</h2><div className="page-actions"><Button size="sm" onClick={createCourse}><Plus size={15} />Создать категорию</Button><Button asChild variant="outline" size="sm"><Link to="/import"><FileInput size={15}/>Импортировать Markdown</Link></Button></div></div></div> : <div className="library-index">
+    {!courses.length ? <div className="library-empty"><span className="folder-symbol"><Folder size={22}/></span><div><h2>Нет категорий</h2><Button size="sm" onClick={createCourse}><Plus size={15} />Создать категорию</Button></div></div> : <div className="library-index">
       <section className="library-courses" aria-labelledby="catalog-heading">
         <div className="section-heading"><h2 id="catalog-heading">Категории</h2></div>
         <div className="course-list">{courses.map(root => {
@@ -477,7 +486,7 @@ function CoursePage({ state, startNew, addFolder, manage }: {
       <div className="category-tools">
         {writable && <><Button size="sm" onClick={() => startNew(course.id,path)}><Plus size={15}/>Добавить заметку</Button>
           {path.split('/').length < 6 && <Button variant="outline" size="sm" onClick={() => addFolder(course,path)}>Создать подкатегорию</Button>}</>}
-        <CourseMembers key={course.id} course={course} inherited={!!path}/>
+        <Button variant="outline" size="sm" onClick={() => manage(course,path,'access')}><Users size={15} />Доступ</Button>
         {course.role === 'owner' && !path && <Button asChild size="sm" variant="ghost"><Link to={'/settings?course=' + course.id + '#storage'}>Хранилище</Link></Button>}
         {course.role === 'owner' && <CategoryMenu label="Действия категории" course={course} path={path} manage={manage}/>}
       </div>
@@ -515,7 +524,9 @@ function queueView(all: Job[], params: URLSearchParams) {
   return { filter, jobs, selectedJob, counts }
 }
 
-function QueuePage({ state, startNew }: { state: AppState; startNew: () => void }) {
+type RetryUploads = { uploading: boolean; notifyUpload: (notice: UploadNotice) => void }
+
+function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppState; startNew: () => void }) {
   const [params, setParams] = useSearchParams()
   const [limit,setLimit] = useState(40)
   const [overrides, setOverrides] = useState<Record<string, boolean>>({})
@@ -559,9 +570,9 @@ function QueuePage({ state, startNew }: { state: AppState; startNew: () => void 
               <Button asChild size="sm" variant="outline"><a href={'/api/jobs/' + job.id + '/result.md'} download>Скачать Markdown</a></Button>
               <Button size="sm" onClick={() => void library.saveResult(job.id).catch(library.reportError)}>Сохранить без генерации</Button>
             </>}
-            {ownsJob && job.status === 'failed' && job.provider === 'shared' && !pending && <Button asChild size="sm" variant="ghost"><Link to="/settings#connections">Настроить подключения</Link></Button>}
-            {canRetry && <RetryJob job={job} state={state}/>}
-            {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}>{canRetry || job.noteId ? 'Создать по расшифровке' : 'Создать конспект'}</Link></Button>}
+            {ownsJob && job.status === 'failed' && job.provider === 'shared' && !pending && <ConnectionLink />}
+            {canRetry && <RetryJob job={job} state={state} {...uploads}/>}
+            {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}><Plus size={14} />Новый конспект</Link></Button>}
             {job.status === 'failed' && !pending && !canRetry && !canReuse && job.mode === 'real' && ownsJob && canWrite && <Button asChild size="sm" variant="outline"><Link to={'/new?course=' + job.courseId + (job.category ? '&folder=' + encodeURIComponent(job.category) : '')}>Новое задание</Link></Button>}
             {job.transcriptAssetId && <Button asChild size="sm" variant="outline"><a href={'/api/assets/' + job.transcriptAssetId} download><Download size={14}/>Расшифровка</a></Button>}
           </div></div>
@@ -573,35 +584,54 @@ function QueuePage({ state, startNew }: { state: AppState; startNew: () => void 
   </>
 }
 
-function RetryJob({ job, state }: { job: Job; state: AppState }) {
+function RetryJob({ job, state, uploading, notifyUpload }: RetryUploads & { job: Job; state: AppState }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [expired, setExpired] = useState(false)
   const input = useRef<HTMLInputElement>(null)
-  const transcribes = job.retryNeedsVideo || (job.mode === 'real' && !job.transcriptAssetId)
+  const until = job.videoExpiresAt
+  useEffect(() => {
+    setExpired(false)
+    if (!until) return
+    const timer = window.setTimeout(() => setExpired(true), Math.max(0, until - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [until])
+  const needsVideo = job.retryNeedsVideo || expired
+  const transcribes = needsVideo || (job.mode === 'real' && !job.transcriptAssetId)
   const blocked = transcribes && state.transcriptionAllowed === false
   async function retry(file?: File) {
-    if (busy || blocked || (job.retryNeedsVideo && !file)) return
+    if (busy || blocked || (needsVideo && !file) || (file && uploading)) return
     const invalid = file && videoFileError(file)
     if (invalid) { setError(invalid); return }
     setBusy(true); setError('')
-    try { await library.retry(job.id, state.transcriptionTarget ?? 'local', file) }
-    catch (error) { setError((error as Error).message) }
-    finally { setBusy(false) }
+    try {
+      await library.retry(job.id, state.transcriptionTarget ?? 'local', file, file && trackUpload(job.title, notifyUpload))
+      if (file) notifyUpload({ name: job.title, status: 'queued', jobId: job.id })
+    } catch (error) {
+      const message = (error as Error).message
+      if (file) notifyUpload({ name: job.title, status: 'failed', message, formUrl: '/queue?job=' + job.id })
+      else setError(message)
+      if (error instanceof ApiError && error.status === 409) void library.tick()
+    } finally { setBusy(false) }
   }
+  if (blocked) return <div className="job-retry"><TranscriptionNotice /></div>
   return <div className="job-retry">
-    {transcribes && <TranscriptionNotice transcriptionProvider={state.transcriptionProvider} transcriptionHost={state.transcriptionHost} transcriptionAllowed={state.transcriptionAllowed} retry={job.failedStage === 'transcribing'}/>}
-    {job.provider === 'shared' ? <p className="field-hint">Повтор использует ещё одну бесплатную попытку.</p> : job.mode === 'real' && (job.failedStage === 'generating' || job.failedStage === 'preparing') && <p className="field-hint">Повтор заново отправит материалы модели. Часть слайдов уже могла быть обработана. Если провайдер тарифицирует запросы, ранее обработанные фрагменты могут быть оплачены повторно.</p>}
-    {job.retryNeedsVideo && <>
-      <p className="field-hint">Для повтора выберите исходное видео. Параметры задания{job.pdfName ? ' и презентация' : ''} сохранятся.</p>
-      <input hidden ref={input} type="file" accept=".mp4,.mkv,.mov,.webm" aria-label="Исходное видео для повтора" onChange={event => {
-        const file = event.target.files?.[0]
-        event.target.value = ''
-        if (file) void retry(file)
-      }}/>
-    </>}
-    <Button size="sm" variant="outline" disabled={busy || blocked} onClick={() => job.retryNeedsVideo ? input.current?.click() : void retry()}>
-      {busy ? 'Отправляем…' : job.retryNeedsVideo ? 'Выбрать видео и повторить' : 'Повторить'}
-    </Button>
+    <div className="retry-buttons">
+      {!needsVideo && <Button size="sm" variant="outline" disabled={busy || (uploading && !!until)} onClick={() => void retry()}>
+        <RotateCcw size={14} />Повторить
+      </Button>}
+      {(needsVideo || !!until) && <>
+        <input hidden ref={input} type="file" accept=".mp4,.mkv,.mov,.webm" aria-label="Исходное видео для повтора" onChange={event => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (file) void retry(file)
+        }}/>
+        <Button size="sm" variant={needsVideo ? 'outline' : 'ghost'} disabled={busy || uploading} onClick={() => input.current?.click()}>
+          <Upload size={14}/>{needsVideo ? 'Загрузить заново' : 'Заменить видео'}
+        </Button>
+      </>}
+    </div>
+    {!!until && !needsVideo && <small>Видео доступно до {new Date(until).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>}
     {error && <p className="field-error" role="alert">{error}</p>}
   </div>
 }
@@ -629,14 +659,14 @@ function NoteRoute({ note, editing = false, children }: { note?: Note; editing?:
       </div>
     </div>
   }
-  return note?.contentLoaded ? children : <p role="status">Открываем заметку…</p>
+  return note?.contentLoaded ? children : <Loading />
 }
 
 function ReaderPage({ note, state, entries, onOutline, basePath = '' }: { note: Note; state: AppState; entries: TocEntry[]; onOutline: (entries: TocEntry[]) => void; basePath?: string }) {
   const [mobileToc, setMobileToc] = useState(false)
   useEffect(() => { setMobileToc(false) }, [note.id])
   const job = state.jobs.find(j => j.id === note.jobId)
-  return <><div className="reader-heading"><h1>{note.title}</h1><div className="reader-info"><div className="reader-meta"><time title={new Date(note.createdAt).toLocaleString('ru-RU')} dateTime={new Date(note.createdAt).toISOString()}>Создано {formatDate(note.createdAt)}</time>{note.updatedAt && formatDate(note.updatedAt) !== formatDate(note.createdAt) && <time dateTime={new Date(note.updatedAt).toISOString()} title={new Date(note.updatedAt).toLocaleString('ru-RU')}>Изменено {formatDate(note.updatedAt)}</time>}{job?.pdfAssetId && <Link to={{ hash: '#presentation' }}>Презентация</Link>}{note.origin !== 'manual' && <span>{note.isMock ? 'Учебный пример' : job?.provider ? `Из видео · ${PROVIDER_NAMES[job.provider]}` : 'Из видео'}</span>}</div></div></div>{!basePath && note.isMock && <p className="reader-demo">Учебный пример. Содержимое источника не анализировалось.</p>}{entries.length > 0 && <div className="mobile-toc"><button aria-expanded={mobileToc} onClick={() => setMobileToc(!mobileToc)}><ListOrdered size={16} />Оглавление<ChevronDown size={15} /></button>{mobileToc && <QuartzToc entries={entries} onNavigate={() => setMobileToc(false)} />}</div>}<QuartzArticle onOutline={onOutline} title={note.title} markdown={note.markdown} />{job?.pdfAssetId && <Presentation key={job.pdfAssetId} asset={job.pdfAssetId} embedded={note.markdown.includes(`/api/assets/${job.pdfAssetId}/slides/`)} name={job.pdfName ?? "Слайды.pdf"} />}{job && <details className="mobile-context mobile-source"><summary>Материалы и параметры</summary><SourceDetails note={note} state={state}/></details>}<Link className="back-link" to={folderLink(note.courseId, note.category)}><ArrowLeft size={15} />К категории</Link></>
+  return <><div className="reader-heading"><h1>{note.title}</h1><div className="reader-info"><div className="reader-meta"><time title={new Date(note.createdAt).toLocaleString('ru-RU')} dateTime={new Date(note.createdAt).toISOString()}>Создано {formatDate(note.createdAt)}</time>{note.updatedAt && formatDate(note.updatedAt) !== formatDate(note.createdAt) && <time dateTime={new Date(note.updatedAt).toISOString()} title={new Date(note.updatedAt).toLocaleString('ru-RU')}>Изменено {formatDate(note.updatedAt)}</time>}{note.origin !== 'manual' && <span>{note.isMock ? 'Учебный пример' : job?.provider ? `Из видео · ${PROVIDER_NAMES[job.provider]}` : 'Из видео'}</span>}</div></div></div>{!basePath && note.isMock && <p className="reader-demo">Учебный пример. Содержимое источника не анализировалось.</p>}{entries.length > 0 && <div className="mobile-toc"><button aria-expanded={mobileToc} onClick={() => setMobileToc(!mobileToc)}><ListOrdered size={16} />Оглавление<ChevronDown size={15} /></button>{mobileToc && <QuartzToc entries={entries} onNavigate={() => setMobileToc(false)} />}</div>}<QuartzArticle onOutline={onOutline} title={note.title} markdown={note.markdown} />{job?.pdfAssetId && <Presentation key={job.pdfAssetId} asset={job.pdfAssetId} embedded={note.markdown.includes(`/api/assets/${job.pdfAssetId}/slides/`)} name={job.pdfName ?? "Слайды.pdf"} />}{job && <details className="mobile-context mobile-source"><summary>Материалы и параметры</summary><SourceDetails note={note} state={state}/></details>}<Link className="back-link" to={folderLink(note.courseId, note.category)}><ArrowLeft size={15} />К категории</Link></>
 }
 
 function SourceDetails({ note, state }: { note: Note; state: AppState }) {
@@ -653,8 +683,8 @@ function SourceDetails({ note, state }: { note: Note; state: AppState }) {
   return <section className="source-details" aria-label="Материалы и параметры">
     <h3>Материалы</h3><dl><dt>{job.sourceType === 'file' ? 'Видеофайл' : 'Ссылка'}</dt><dd title={job.sourceName}>{job.sourceAssetId ? <a href={`/api/assets/${job.sourceAssetId}`} download>{job.sourceName}</a> : job.sourceName}</dd>
     {job.transcriptAssetId && <><dt>Расшифровка</dt><dd><a href={'/api/assets/' + job.transcriptAssetId} download>Скачать TXT</a></dd></>}
-    {job.pdfName && <><dt>Презентация</dt><dd>{job.pdfAssetId ? <Link to={{ hash: '#presentation' }}>{job.pdfName}</Link> : job.pdfName}</dd></>}</dl>
-    {job.transcriptAssetId && state.courses.some(course => course.id === job.courseId && course.role !== 'viewer') && <Link className="back-link" to={reuseMaterialsUrl(job)}>Создать новый конспект</Link>}
+    {job.pdfName && <><dt>PDF</dt><dd>{job.pdfAssetId ? <Link to={{ hash: '#presentation' }}>{job.pdfName}</Link> : job.pdfName}</dd></>}</dl>
+    {job.transcriptAssetId && state.courses.some(course => course.id === job.courseId && course.role !== 'viewer') && <Link className="back-link" to={reuseMaterialsUrl(job)}>Новый конспект</Link>}
     <h3>Параметры генерации</h3><dl>{parameters.filter(([,value]) => value).map(([label,value]) => <Fragment key={String(label)}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
     {job.slideTextCondensed ? <p>Для генерации использованы выдержки из презентации.</p> : null}
     {job.slidesPartial && <p>Часть слайдов не удалось прочитать автоматически.</p>}
