@@ -222,6 +222,42 @@ test('storage filters unused files and presents the editor quota without highlig
   await expect(railLink).not.toHaveClass(/\bactive\b/)
 })
 
+test('dismissing the invitation dialog keeps the link usable and grants no access', async ({ page, browser, accounts }) => {
+  await signIn(page, accounts.author)
+  const title = 'Распределённые системы и параллельное исполнение запросов'
+  const id = await createCourse(page.request, title)
+  const path = '/api/courses/' + id + '/invite'
+  const invite = await page.request.post(path, { headers, data: { role: 'editor', maxUses: 1 } })
+  expect(invite.ok()).toBe(true)
+  const link = '/invite#' + (await invite.json()).token
+  const guest = await browser.newPage({ baseURL: process.env.TEST_BASE_URL, viewport: { width: 320, height: 600 } })
+  try {
+    await signIn(guest, accounts.reader)
+    const dialog = guest.getByRole('dialog', { name: 'Приглашение в категорию' })
+    for (const dismiss of [
+      () => dialog.getByRole('button', { name: 'Отклонить' }).click(),
+      () => guest.keyboard.press('Escape'),
+      () => dialog.getByRole('button', { name: 'Закрыть' }).click(),
+      () => guest.mouse.click(8, 8),
+    ]) {
+      await guest.goto(link)
+      await expect(dialog).toContainText(title)
+      await expect(dialog).toContainText('Ваша роль — редактор')
+      await expect(dialog.getByRole('heading')).toBeFocused()
+      expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+      await dismiss()
+      await expect(guest).toHaveURL('/')
+      await expect(dialog).toHaveCount(0)
+      expect(await guest.evaluate(() => sessionStorage.getItem('lecturevault.invitation'))).toBeNull()
+    }
+    expect((await (await page.request.get(path, { headers })).json()).uses).toBe(0)
+    expect((await (await guest.request.get('/api/state')).json()).courses.some((c: { id: string }) => c.id === id)).toBe(false)
+    await guest.goto(link)
+    await dialog.getByRole('button', { name: 'Принять приглашение' }).click()
+    await expect(guest).toHaveURL('/courses/' + id)
+  } finally { await guest.close() }
+})
+
 test('sidebar invitations persist across sessions, count activations and respect the owner revoking access', async ({page, browser, accounts}) => {
   await signIn(page, accounts.author)
   const title = 'Сети и протоколы'
@@ -251,6 +287,11 @@ test('sidebar invitations persist across sessions, count activations and respect
     await guest.getByRole('button', {name:'Принять приглашение'}).click()
     await expect(guest).toHaveURL('/courses/' + id)
     await expect(category).toBeVisible()
+    await guest.goto(link)
+    const existing = guest.getByRole('dialog', { name: 'У вас уже есть доступ' })
+    await expect(existing.getByRole('button', { name: 'Отклонить' })).toHaveCount(0)
+    await existing.getByRole('button', { name: 'Открыть категорию' }).click()
+    await expect(guest).toHaveURL('/courses/' + id)
     await guest.request.post('/api/auth/logout', {headers})
     await signIn(guest,accounts.reader)
     await expect(category).toBeVisible()

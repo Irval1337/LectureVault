@@ -282,6 +282,9 @@ export default function App() {
       return [{course,index:folderIndex(course,notes,search)}]
     })
   }, [courses, grouped, search])
+  const libraryPage = <LibraryPage clearSearch={() => {setSearch(''); focusSearch()}} manage={manageCategory}
+    addFolder={addFolder} state={state} courses={courses} search={search}
+    createCourse={() => openCourseDialog()} startNew={startNew} />
   const sidebar = <>
     <div className="navigator-heading"><Link className="brand" to={basePath || '/'} aria-label="LectureVault — главная" onClick={() => setSearch('')}><Brand/></Link><button className="icon-action close-explorer" aria-label="Скрыть проводник" title="Скрыть проводник" aria-controls="course-navigator" aria-expanded="true" onClick={() => toggleNavigator(true)}><PanelLeftClose size={16}/></button></div>
     <nav className="main-nav library-nav" aria-label="Разделы библиотеки"><NavLink to={basePath || '/'} end><BookOpen size={16} />Библиотека</NavLink>{<button className="mobile-new" onClick={() => startNew()}><Plus size={16} />Добавить заметку</button>}{<NavLink to="/queue"><ListOrdered size={16} />Очередь заданий{activeJobs.length > 0 && <span className="nav-count">{activeJobs.length}</span>}</NavLink>}</nav>
@@ -312,8 +315,8 @@ export default function App() {
         </ErrorNotice>}
         <div className="content-body">
           <RouteBoundary key={location.pathname}><Routes>
-            <Route path="/invite" element={<Invitation key={location.hash} />} />
-            <Route path="/" element={<LibraryPage clearSearch={() => {setSearch(''); focusSearch()}} manage={manageCategory} addFolder={addFolder} state={state} courses={courses} search={search} createCourse={() => openCourseDialog()} startNew={startNew} />} />
+            <Route path="/invite" element={<>{libraryPage}<Invitation key={location.hash} /></>} />
+            <Route path="/" element={libraryPage} />
             <Route path="/courses/:id" element={<CoursePage manage={manageCategory} state={state} startNew={startNew} addFolder={addFolder} />} />
             <Route path="/new" element={<CreateNotePage uploading={uploading} key={new URLSearchParams(location.search).get('fromJob') ?? 'new'} draftRef={generationDraft} notifyUpload={setUploadNotice} state={state} createCourse={() => { setNewIntent('generate'); openCourseDialog(true) }} />} />
             <Route path="/import" element={<Suspense fallback={<Loading />}><MarkdownImportPage state={state}/></Suspense>} />

@@ -867,6 +867,32 @@ svg { flex-shrink: 0; }
  .generation-models + .generation-instructions { margin-top:0; }
  .note-form .provider-options { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
 }
+.dialog-content.invitation-dialog { width:min(410px, calc(100vw - 32px)); }
+.invitation-dialog .dialog-title { padding-right:42px; line-height:1.35; }
+.invitation-dialog .dialog-title:focus { outline:none; }
+.invitation-dialog .dialog-close { top:21px; right:16px; }
+.invitation-category { display:flex; align-items:flex-start; gap:12px; margin-top:20px; }
+.invitation-category .folder-symbol { width:42px; height:42px; }
+.invitation-category .folder-symbol svg { width:22px; height:22px; }
+.invitation-category > div { display:grid; gap:3px; min-width:0; color:var(--text-muted); line-height:1.45; }
+.invitation-category strong { font-size:16px; font-weight:600; color:var(--text-primary); overflow-wrap:anywhere; }
+.invitation-dialog .dialog-actions .button { min-height:36px; font-size:13px; }
+@media (max-width:767px) {
+  .invitation-dialog .dialog-close { top:12px; right:10px; }
+  .invitation-dialog .dialog-actions .button { min-height:var(--mobile-target); }
+}
+@media (max-width:480px) {
+  .dialog-content.invitation-dialog { padding:20px; }
+  .invitation-dialog .dialog-title { font-size:17px; }
+  .invitation-dialog .dialog-close { top:10px; }
+  .invitation-dialog .dialog-actions .button { flex:auto; }
+}
+@media (max-width:360px) {
+  .dialog-content.invitation-dialog { padding:18px 16px; }
+  .invitation-dialog .dialog-title { font-size:16px; }
+  .invitation-dialog .dialog-close { top:7px; right:6px; }
+  .invitation-dialog .dialog-actions { flex-direction:column-reverse; }
+}
 .dialog-content.course-members { width:min(556px, calc(100vw - 28px)); font-size:13px; overflow-wrap:anywhere; }
 .course-members h3 { display:flex; gap:8px; align-items:center; font:550 14px/1.5 var(--font-ui); color:var(--text-primary); margin:0; }
 .invite-links { display:grid; gap:14px; margin:20px 0 0; padding-block:18px; border-block:1px solid var(--border-default); }
