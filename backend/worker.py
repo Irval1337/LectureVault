@@ -30,6 +30,8 @@ def set_stage(settings, job_id, status):
     with connect(settings) as db:
         db.execute('BEGIN IMMEDIATE')
         check_active(db, job_id)
+        if status == 'transcribing':
+            db.execute('UPDATE speech_checkpoints SET progress=NULL WHERE job_id=?', (job_id,))
         db.execute("UPDATE jobs SET status=?,payload=json_set(payload,'$.stageStartedAt',?) WHERE id=?", (status, now(), job_id))
     log.info('job=%s stage=%s', job_id, status)
 
@@ -39,15 +41,26 @@ def rpc(settings, service, endpoint, body, timeout=3600):
         scope = 'media' if service == settings.media_url else 'providers'
         if service not in [settings.media_url, settings.providers_url]:
             raise JobError('INVALID_RUNNER', 'Недопустимый адрес обработчика.')
-        response = httpx.post(service + endpoint, json=body, timeout=timeout, trust_env=False, headers={'X-Runner-Key': (settings.secrets / scope / 'runner-key').read_text()})
+        if endpoint in ('/speech/encode', '/speech/transcribe'):
+            timeout = httpx.Timeout(timeout, connect=5, write=10)
+        response = httpx.post(service + endpoint, json=body, timeout=timeout, trust_env=False,
+                              headers={'X-Runner-Key': (settings.secrets / scope / 'runner-key').read_text()})
         if response.status_code != 200:
             detail = response.json().get('detail', {})
             if isinstance(detail, dict):
-                raise JobError(detail.get('code', 'RUNNER_ERROR'), detail.get('message', 'Обработчик не выполнил задание.'))
+                raise JobError(detail.get('code', 'RUNNER_ERROR'), detail.get('message', 'Обработчик не выполнил задание.'),
+                               details=detail if endpoint == '/speech/transcribe' else None)
             raise JobError('RUNNER_ERROR', 'Обработчик не выполнил задание.')
         return response.json()
-    except (httpx.HTTPError, ValueError):
-        raise JobError('RUNNER_UNAVAILABLE', 'Изолированный обработчик недоступен или истекло время ожидания. Можно повторить задание.') from None
+    except (httpx.HTTPError, ValueError) as error:
+        details = {}
+        if endpoint == '/speech/transcribe':
+            # A lost RPC response is not an upstream timeout: the broker may still
+            # be transcribing. Never race a second paid request against it.
+            unsent = isinstance(error, (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout))
+            details = {'errorType': 'RPC_' + type(error).__name__, 'retryable': unsent, 'possiblyBilled': not unsent}
+        raise JobError('RUNNER_UNAVAILABLE', 'Изолированный обработчик недоступен или истекло время ожидания. Можно повторить задание.',
+                       details=details) from None
 
 
 def release_temporary_video(settings, job_id):
@@ -66,6 +79,10 @@ def release_temporary_video(settings, job_id):
 
 def expire_retry_videos(settings):
     with connect(settings) as db:
+        # Also collect abandoned conversions of historical, non-temporary videos.
+        db.execute("""DELETE FROM speech_checkpoints WHERE expires<=? AND NOT EXISTS (
+            SELECT 1 FROM jobs WHERE id=job_id AND (status NOT IN ('ready','failed','cancelled')
+            OR json_extract(payload,'$.videoArchive') IN ('queued','processing')))""", (now(),))
         expired = db.execute("""SELECT id FROM jobs WHERE status='failed'
             AND json_extract(payload,'$.videoExpiresAt')<=?
             AND json_extract(payload,'$.temporaryVideo')=1""", (now(),)).fetchall()
@@ -316,6 +333,7 @@ def recover_interrupted(settings):
         db.execute("""UPDATE jobs SET payload=json_set(payload,'$.videoArchive','queued')
             WHERE json_extract(payload,'$.videoArchive')='processing'""")
     collect_finished_media(settings, recovering=True)
+    expire_retry_videos(settings)
     collect_storage_garbage(settings)
 
 
@@ -355,6 +373,10 @@ def main():
     if os.geteuid() == 0:
         raise SystemExit('Worker must run as a non-root user')
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
+    # Emit one standalone JSON object per fragment/attempt in the worker log.
+    speech_log = logging.getLogger('lecturevault.speech')
+    speech_log.addHandler(logging.StreamHandler())
+    speech_log.propagate = False
     settings = Settings()
     with (settings.data / 'worker.lock').open('w') as lock:
         try:

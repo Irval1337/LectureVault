@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from email import policy
 from email.parser import BytesParser
@@ -100,12 +101,17 @@ def test_recording_without_duration_still_enforces_limit(monkeypatch, tmp_path, 
 def test_speech_api_wire_formats(monkeypatch, upstream, mode, language, model):
     seen, _ = upstream
     monkeypatch.setenv('LV_STT_PROVIDER', mode)
+    if mode == 'openrouter':
+        monkeypatch.setenv('LV_STT_FORMAT', 'wav')
     endpoint = transcript.SpeechEndpoint.configured(mode)
     wav = wav_bytes(b'\x11\x01' * 1024)
     audio = base64.b64encode(wav).decode()
-    result = speech.transcribe_chunk(speech.SpeechChunk(profile=endpoint.identity, language=language, audio=audio))
-    assert result == {'text': 'Расшифрован первый фрагмент.'}
+    result = asyncio.run(speech.transcribe_chunk(speech.SpeechChunk(profile=endpoint.identity, language=language, audio=audio)))
+    assert result['text'] == 'Расшифрован первый фрагмент.'
     [(path, headers, raw)] = seen
+    metrics = result['metrics']
+    assert metrics['http_status'] == 200 and metrics['payload_bytes'] == len(raw) and metrics['body_sent']
+    assert all(metrics[k] >= 0 for k in ('dns_ms', 'connect_ms', 'send_ms', 'wait_ms', 'read_ms', 'upstream_ms'))
     assert path == '/v1/audio/transcriptions' and headers['Authorization'] == 'Bearer test-speech-key'
     if mode == 'openrouter':
         assert json.loads(raw) == {'model': model, 'language': 'ru', 'input_audio': {'format': 'wav', 'data': audio}}
@@ -123,10 +129,11 @@ def test_speech_failure_sends_one_request(monkeypatch, upstream, status, respons
     seen, reply = upstream
     reply.update(status=status, body=response)
     monkeypatch.setenv('LV_STT_PROVIDER', 'openrouter')
+    monkeypatch.setenv('LV_STT_FORMAT', 'wav')
     profile = transcript.SpeechEndpoint.configured('openrouter').identity
     body = speech.SpeechChunk(profile=profile, language='en', audio=base64.b64encode(wav_bytes(b'\0\0')).decode())
     with pytest.raises(HTTPException) as error:
-        speech.transcribe_chunk(body)
+        asyncio.run(speech.transcribe_chunk(body))
     assert error.value.detail['code'] == code and len(seen) == 1
     assert 'private details' not in error.value.detail['message'] and 'test-speech-key' not in str(error.value)
 
@@ -138,9 +145,10 @@ def test_remote_chunks_cache_and_authorization(env, monkeypatch, upstream):
     monkeypatch.setattr(settings, 'stt_provider', 'openrouter')
     monkeypatch.setattr(settings, 'stt_allowed_emails', {author['email']})
     client.headers['X-LectureVault-STT'] = settings.stt_target
-    monkeypatch.setattr(transcript, 'STT_CHUNK_SECONDS', 1)
+    monkeypatch.setenv('LV_STT_FORMAT', 'wav')
+    monkeypatch.setenv('LV_STT_CHUNK_SECONDS', '15')
     cid = course(client)
-    pcm = b'\x01\x00' * 16000 + b'\x02\x00' * 4000
+    pcm = b'\x01\x00' * 16000 * 15 + b'\x02\x00' * 4000
     revoked = False
 
     def rpc(_settings, service, path, body, **_):
@@ -154,7 +162,7 @@ def test_remote_chunks_cache_and_authorization(env, monkeypatch, upstream):
         if revoked:
             settings.stt_allowed_emails = set()
         reply['body'] = {'text': f'Фрагмент Продолжение следует… номер {len(seen) + 1}. Продолжение следует...'}
-        return speech.transcribe_chunk(speech.SpeechChunk(**body))
+        return asyncio.run(speech.transcribe_chunk(speech.SpeechChunk(**body)))
 
     monkeypatch.setattr(worker, 'rpc', rpc)
 

@@ -1,14 +1,13 @@
 """Offline OpenAI-compatible service for the disposable browser test project."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
-import io
 import json
 import time
-import wave
 from threading import Barrier, BrokenBarrierError
 
 concurrent_requests = Barrier(2)
 SPEECH_TEXT = 'Тестовая расшифровка получена через аудио API.'
+speech_requests = []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -30,12 +29,21 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('Authorization') != 'Bearer synthetic-speech-key':
                 return self.send_error(401)
             body = json.loads(self.rfile.read(int(self.headers['content-length'])))
-            if (body.get('model') != 'openai/whisper-large-v3' or body.get('language') != 'ru'
-                    or body.get('input_audio', {}).get('format') != 'wav'):
+            if (body.get('model') != 'openai/whisper-large-v3-turbo' or body.get('language') != 'ru'
+                    or body.get('input_audio', {}).get('format') != 'mp3'):
                 return self.send_error(400)
-            with wave.open(io.BytesIO(base64.b64decode(body['input_audio']['data'], validate=True))) as audio:
-                if audio.getframerate() != 16000 or audio.getnchannels() != 1 or audio.getnframes() < 1000:
-                    return self.send_error(400)
+            audio = base64.b64decode(body['input_audio']['data'], validate=True)
+            # MPEG-2 Layer III, 64 kbps, 16 kHz, mono; a two-second synthetic tone.
+            if not audio.startswith(b'\xff\xf3\x88\xc0') or not 16000 <= len(audio) <= 18000:
+                return self.send_error(400)
+            speech_requests.append(time.monotonic())
+            if len(speech_requests) == 1:
+                self.send_response(429)
+                self.send_header('Retry-After', '6')
+                self.end_headers()
+                return
+            if len(speech_requests) != 2 or speech_requests[1] - speech_requests[0] < 6:
+                return self.send_error(400)
             return self.send({'text': SPEECH_TEXT, 'usage': {'seconds': 2}})
         if self.path != '/v1/chat/completions':
             return self.send_error(404)

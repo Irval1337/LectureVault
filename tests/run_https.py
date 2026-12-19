@@ -48,7 +48,9 @@ def main():
                    'LV_SHARED_LLM_MODEL': 'local-free:v1', 'LV_SHARED_LLM_API_KEY': 'synthetic-shared-key',
                    'LV_SHARED_LLM_DAILY_LIMIT': '5', 'LV_SHARED_LLM_USER_DAILY_LIMIT': '1', 'LV_SHARED_LLM_IMAGES': '0',
                    'LV_STT_PROVIDER': 'openrouter', 'LV_STT_BASE_URL': 'http://model-api:8091/v1',
-                   'LV_STT_MODEL': 'openai/whisper-large-v3', 'LV_STT_ALLOWED_EMAILS': '*', 'COMPOSE_BAKE': 'false'}
+                   'LV_STT_MODEL': 'openai/whisper-large-v3-turbo', 'LV_STT_ALLOWED_EMAILS': '*',
+                   'LV_STT_FORMAT': 'auto', 'LV_STT_BITRATE_KBPS': '64', 'LV_STT_CHUNK_SECONDS': '180',
+                   'LV_STT_AMBIGUOUS_RETRIES': '1', 'COMPOSE_BAKE': 'false'}
     compose = f'''services:
   api:
     environment:
@@ -197,6 +199,14 @@ try {
         result = subprocess.call(['node', str(script)], cwd=ROOT, env={**environment,'HTTPS_ORIGIN':origin,'HTTP_ORIGIN':f'http://127.0.0.1:{http_port}','MAIL_ORIGIN':f'http://127.0.0.1:{mail_port}','HTTPS_SHOT':str(directory/'reader-https.png')})
         if result:
             return result
+        logs = run(['logs', '--no-color', '--no-log-prefix', 'worker'], capture_output=True, text=True).stdout
+        events = [json.loads(line) for line in logs.splitlines() if line.startswith('{')]
+        attempts = [event for event in events if event.get('event') == 'stt_chunk' and event['attempt']]
+        assert [(e['attempt'], e['http_status']) for e in attempts] == [(1, 429), (2, 200)]
+        assert all(e['format'] == 'mp3' and 21000 < e['payload_bytes'] < 25000 and e['body_sent'] for e in attempts)
+        assert all(e[k] is not None for e in attempts for k in ('connect_ms', 'send_ms', 'wait_ms', 'total_ms'))
+        assert not any(value in logs for value in ('synthetic-speech-key', 'Authorization', 'Тестовая расшифровка'))
+        print('PASS: worker emitted safe per-attempt JSON timings, one retry and no duplicate STT requests.')
         with (directory/'compose.log').open('a') as output:
             run(['stop'],stdout=output,stderr=subprocess.STDOUT)
             run(['run','--rm','-T','--no-deps','-e','TMPDIR=/backups','api','python','-m','backend.manage','backup','--output','/backups/snapshot.tar.gz'],stdout=output,stderr=subprocess.STDOUT)

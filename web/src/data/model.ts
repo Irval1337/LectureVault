@@ -12,7 +12,17 @@ export type JobInput = { category?: string;
   preset: 'lecture' | 'seminar'; length: 'short' | 'medium' | 'detailed'; instructions: string;
   targetWords?: number; slideLimit?: number | null; apiBase?: string; sharedTarget?: string; pdfName?: string; timestamps: boolean; mode?: 'mock' | 'real'; language?: 'ru' | 'en' | 'auto'; sourceAssetId?: string; pdfAssetId?: string; provider?: ProviderId; model?: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'
 }
-export type Job = JobInput & { canRetry?: boolean; videoExpiresAt?: number; retryNeedsVideo?: boolean; transcriptAssetId?: string; effortApplied?: boolean; transcriptReused?: boolean; slidesReused?: boolean; slideTextCondensed?: number; slidesPartial?: boolean; recognitionPercent?: number; stageStartedAt?: number; failedStage?: JobStatus; id: string; status: JobStatus; createdAt: number; startedAt?: number; completedAt?: number; attempt: number; createdBy?: string; error?: string; errorCode?: string; noteId?: string }
+export type RecognitionProgress = {
+  percent: number; completed: number; total: number; resumeFrom?: number; etaSeconds?: number
+  retryAt?: number; retryNumber?: number; retryLimit?: number; possiblyBilled?: boolean
+}
+export type Job = JobInput & {
+  canRetry?: boolean; videoExpiresAt?: number; retryNeedsVideo?: boolean; transcriptAssetId?: string; effortApplied?: boolean
+  transcriptReused?: boolean; slidesReused?: boolean; slideTextCondensed?: number; slidesPartial?: boolean
+  recognitionPercent?: number; recognition?: RecognitionProgress; stageStartedAt?: number; failedStage?: JobStatus
+  id: string; status: JobStatus; createdAt: number; startedAt?: number; completedAt?: number; attempt: number
+  createdBy?: string; error?: string; errorCode?: string; noteId?: string
+}
 export function reuseMaterialsUrl(job: Pick<Job, 'id' | 'courseId' | 'category'>) {
   const query = new URLSearchParams({ fromJob: job.id, course: job.courseId })
   if (job.category) query.set('folder', job.category)

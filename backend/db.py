@@ -215,6 +215,22 @@ def initialize(settings: Settings):
         CREATE TABLE IF NOT EXISTS editor_storage_limits (
           owner_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           percent INTEGER NOT NULL CHECK(percent BETWEEN 0 AND 100));
+        CREATE TABLE IF NOT EXISTS speech_checkpoints (
+          job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+          course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+          actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          audio_sha256 TEXT NOT NULL, language TEXT NOT NULL, engine TEXT NOT NULL,
+          extra_reserve INTEGER NOT NULL, expires INTEGER NOT NULL, progress TEXT);
+        CREATE INDEX IF NOT EXISTS speech_checkpoint_scope ON speech_checkpoints(
+          course_id,actor_id,audio_sha256,language,engine);
+        CREATE INDEX IF NOT EXISTS speech_checkpoint_expiry ON speech_checkpoints(expires);
+        CREATE TABLE IF NOT EXISTS speech_chunks (
+          job_id TEXT NOT NULL REFERENCES speech_checkpoints(job_id) ON DELETE CASCADE,
+          position INTEGER NOT NULL, pcm_sha256 TEXT NOT NULL, text TEXT NOT NULL,
+          PRIMARY KEY(job_id,position)) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS forget_moved_speech AFTER UPDATE OF course_id ON jobs
+          WHEN NEW.course_id!=OLD.course_id
+          BEGIN DELETE FROM speech_checkpoints WHERE job_id=OLD.id; END;
         CREATE TABLE IF NOT EXISTS speech_results (
           audio_sha256 TEXT NOT NULL, language TEXT NOT NULL, engine TEXT NOT NULL,
           text_sha256 TEXT NOT NULL,

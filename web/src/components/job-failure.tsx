@@ -20,7 +20,7 @@ const connectionErrors = new Set([
 
 function failureMessage(code?: string, message?: string) {
   switch (code) {
-    case 'STT_TIMEOUT': return 'Сервис распознавания не ответил вовремя.'
+    case 'STT_TIMEOUT': return message?.replace('Истекло время ожидания сервиса распознавания.', 'Сервис распознавания не ответил вовремя.') || 'Сервис распознавания не ответил вовремя.'
     case 'API_TIMEOUT': return 'Модель не ответила вовремя.'
     case 'SHARED_LIMIT': return 'Лимит бесплатной модели исчерпан.'
     case 'SHARED_UNAVAILABLE': return 'Бесплатная модель временно недоступна.'

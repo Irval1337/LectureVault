@@ -144,6 +144,46 @@ test('a confirmed note stays editable when refreshing the library fails', async 
   expect(writes).toBe(1)
 })
 
+test('recognition shows resume, measured ETA and retry countdown even when the percent stays unchanged', async ({ page, accounts }) => {
+  await signIn(page, accounts.author)
+  const courseId = await createCourse(page.request, 'Продолжение распознавания')
+  const state = await (await page.request.get('/api/state')).json()
+  const now = Date.now()
+  await page.clock.install({ time: now })
+  await page.clock.pauseAt(now + 2000)
+  const progress = { percent: 45, completed: 18, total: 40, resumeFrom: 19 }
+  const job = { id: 'stt', courseId, createdBy: accounts.author.id, title: 'Длинная лекция', status: 'transcribing',
+    mode: 'real', recognitionPercent: 45, recognition: progress, attempt: 1 }
+  let update: object = { ...state, jobs: [job], sync: 'speech' }
+  await page.route('**/api/state', route => route.fulfill({ json: update }))
+  await page.goto('/queue?job=stt')
+  const steps = page.locator('#stages-stt')
+  await expect(page.locator('.job-status')).toContainText('Распознавание речи — 45%')
+  await expect(steps).toContainText('Обработано 18 из 40 фрагментов')
+  await expect(steps).toContainText('Продолжение распознавания с 19-го фрагмента')
+  await expect(steps.getByLabel('Распознано аудио')).toHaveAttribute('value', '45')
+  const poll = async (changes: object) => {
+    update = { sync: 'speech', progress: { stt: 45 }, recognition: { stt: { ...progress, ...changes } } }
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  }
+  await poll({ etaSeconds: 180 })
+  await expect(steps).toContainText('Осталось примерно 3 минуты')
+  await poll({ retryNumber: 2, retryLimit: 3, retryAt: now + 12000, possiblyBilled: true })
+  await expect(steps).toContainText('Повторная попытка 2 из 3 через 10 секунд')
+  await expect(steps).toContainText('Возможна повторная оплата')
+  await page.clock.fastForward(2000)
+  await expect(steps).toContainText('через 8 секунд')
+  await page.setViewportSize({ width: 320, height: 740 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.route('**/api/jobs/stt/cancel', route => {
+    update = { ...state, jobs: [{ ...job, recognition: undefined, status: 'cancelled' }] }
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.getByRole('button', { name: 'Отменить', exact: true }).click()
+  await expect(page.locator('.job-status')).toContainText('Отменено')
+  await expect(steps.locator('.recognition-details')).toHaveCount(0)
+})
+
 test('a transcription timeout offers the retained video until expiry and keeps retry errors local', async ({ page, accounts }) => {
   await signIn(page, accounts.author)
   const courseId = await createCourse(page.request, 'Обработка видео')

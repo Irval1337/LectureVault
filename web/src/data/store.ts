@@ -21,7 +21,9 @@ for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
   window.addEventListener(event, e => { if (e.isTrusted) active = true }, { passive: true, capture: true })
 }
 type Snapshot = Omit<AppState, 'expandedCourses' | 'readerTheme'> & {sync: string}
-type SyncUpdate = Snapshot | {sync: string; jobs: Job[]} | {sync: string; progress: Record<string, number | null>}
+type SyncUpdate = Snapshot | {sync: string; jobs: Job[]} | {
+  sync: string; progress: Record<string, number | null>; recognition?: Record<string, Job['recognition']>
+}
 const noteCache = new Map<string, Note>()
 const noteRequests = new Map<string, Promise<Note | undefined>>()
 const listeners = new Set<() => void>()
@@ -55,11 +57,18 @@ async function refresh(force = false) {
       if (session.user?.id !== requestingUser || generation !== writeGeneration) return
       syncToken = payload.sync ?? ''
       if ('progress' in payload) {
-        const updated = Object.keys(payload.progress)
-        if (updated.length && state.jobs.some(j => Object.hasOwn(payload.progress, j.id) && j.recognitionPercent !== (payload.progress[j.id] ?? undefined))) {
-          const jobs = state.jobs.map(j => Object.hasOwn(payload.progress, j.id)
-            ? { ...j, recognitionPercent: payload.progress[j.id] ?? undefined } : j)
-          state = { ...state, jobs }; emit()
+        // A retry or resume can change the message without changing the percentage.
+        if (Object.keys(payload.progress).length) {
+          let changed = false
+          const jobs = state.jobs.map(job => {
+            if (!Object.hasOwn(payload.progress, job.id)) return job
+            const recognitionPercent = payload.progress[job.id] ?? undefined
+            const recognition = payload.recognition?.[job.id]
+            if (job.recognitionPercent === recognitionPercent && JSON.stringify(job.recognition) === JSON.stringify(recognition)) return job
+            changed = true
+            return { ...job, recognitionPercent, recognition }
+          })
+          if (changed) { state = { ...state, jobs }; emit() }
         }
       } else if (!('notes' in payload)) {
         state = { ...state, jobs: payload.jobs }; emit()

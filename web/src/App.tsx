@@ -514,7 +514,7 @@ function Status({ job }: { job: Job }) {
   if (job.status === 'ready' && !job.noteId) return <span className="job-status status-note-removed"><FileX size={14} />Конспект удалён</span>
   return <span className={`job-status status-${job.status}`}>
     {isActive(job) ? <LoaderCircle size={14} className="spin" /> : job.status === 'ready' ? <CheckCircle2 size={14} /> : job.status === 'cancelled' ? <X size={13} /> : <Clock3 size={14} />}
-    <span>{STATUS_LABELS[job.status]}{job.error && ' · ' + job.error}</span>
+    <span>{STATUS_LABELS[job.status]}{job.status === 'transcribing' && job.recognition && ` — ${job.recognition.percent}%`}{job.error && ' · ' + job.error}</span>
   </span>
 }
 
@@ -576,7 +576,8 @@ function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppS
           </div>
           {!failed && <div className="job-actions">
             {job.status === 'ready' && job.noteId && noteIds.has(job.noteId) && <Button asChild size="sm" variant="outline"><Link to={`/notes/${job.noteId}`}>Открыть<ArrowRight size={14}/></Link></Button>}
-            {isQueued(job) && ownsJob && <Button size="sm" variant="ghost" onClick={() => void library.cancel(job.id).catch(library.reportError)}>Отменить</Button>}
+            {ownsJob && canWrite && (isQueued(job) || (job.status === 'transcribing' && job.recognition && !job.transcriptAssetId)) &&
+              <Button size="sm" variant="ghost" onClick={() => void library.cancel(job.id).catch(library.reportError)}>Отменить</Button>}
             {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}><Plus size={14} />Новый конспект</Link></Button>}
             {job.transcriptAssetId && <Button asChild size="sm" variant="outline"><a href={'/api/assets/' + job.transcriptAssetId} download><Download size={14}/>Расшифровка</a></Button>}
           </div>}
@@ -644,14 +645,35 @@ function SourceDetails({ note, state }: { note: Note; state: AppState }) {
   </section>
 }
 
+function recognitionEta(seconds: number) {
+  const amount = seconds < 60 ? seconds : Math.round(seconds / 60)
+  const left = amount % 10 === 1 && amount % 100 !== 11 ? 'Осталась' : 'Осталось'
+  const duration = seconds < 60 ? plural(amount, ['секунда', 'секунды', 'секунд']) : plural(amount, ['минута', 'минуты', 'минут'])
+  return `${left} примерно ${duration}`
+}
+
+function RecognitionDetails({ progress, clock }: { progress: NonNullable<Job['recognition']>; clock: number }) {
+  const { completed, total, resumeFrom, retryAt, retryNumber, retryLimit, etaSeconds } = progress
+  const wait = retryAt ? Math.max(0, Math.ceil((retryAt - clock) / 1000)) : 0
+  return <div className="recognition-details">
+    <small>Обработано {completed} из {plural(total, ['фрагмента', 'фрагментов', 'фрагментов'])}</small>
+    {resumeFrom && <small>Продолжение распознавания с {resumeFrom}-го фрагмента.</small>}
+    {retryAt ? <>
+      <small>Сервис распознавания временно недоступен. Повторная попытка {retryNumber} из {retryLimit}{wait ? ` через ${plural(wait, ['секунду', 'секунды', 'секунд'])}.` : '…'}</small>
+      {progress.possiblyBilled && <small>Сервис мог принять этот фрагмент. Возможна повторная оплата.</small>}
+    </> : etaSeconds && <small>{recognitionEta(etaSeconds)}</small>}
+  </div>
+}
+
 function JobSteps({ job }: { job: Job }) {
   const [clock, setClock] = useState(Date.now)
+  const retryAt = job.recognition?.retryAt
   useEffect(() => {
-    if (job?.status !== 'generating' || !job.stageStartedAt) return
+    if (!retryAt && (job.status !== 'generating' || !job.stageStartedAt)) return
     setClock(Date.now())
     const timer = window.setInterval(() => setClock(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [job?.status, job?.stageStartedAt])
+  }, [job.status, job.stageStartedAt, retryAt])
   const elapsed = Math.max(0, Math.floor((clock - (job.stageStartedAt ?? clock)) / 1000))
   const steps = STAGES.filter(step => step.status !== 'preparing' || job.pdfName || job.failedStage === 'preparing')
   const current = steps.findIndex(step => step.status === (job.status === 'failed' ? job.failedStage : job.status))
@@ -668,7 +690,10 @@ function JobSteps({ job }: { job: Job }) {
           {step.status === 'transcribing' && job.transcriptReused && <small>Из сохранённой расшифровки</small>}
           {step.status === 'preparing' && job.slidesReused && <small>Из кэша</small>}
           {step.status === 'preparing' && job.slidesPartial && <small>Часть слайдов не удалось прочитать</small>}
-          {active && step.status === 'transcribing' && <ProgressMeter className="job-step-progress" label="Распознано аудио" value={job.recognitionPercent} showPercent/>}
+          {active && step.status === 'transcribing' && <>
+            <ProgressMeter className="job-step-progress" label="Распознано аудио" value={job.recognitionPercent} showPercent={!job.recognition}/>
+            {job.recognition && <RecognitionDetails progress={job.recognition} clock={clock}/>}
+          </>}
           {active && step.status === 'generating' && <ProgressMeter className="job-step-progress" label="Создание конспекта">
             {job.stageStartedAt != null && <time aria-label="Время ожидания ответа модели" dateTime={`PT${elapsed}S`}>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</time>}
           </ProgressMeter>}

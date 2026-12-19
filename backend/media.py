@@ -1,5 +1,4 @@
 """Course-owned asset references and shared immutable media bytes."""
-import base64
 import hashlib
 import json
 import logging
@@ -8,14 +7,12 @@ import re
 import tempfile
 import threading
 import time
-import wave
 from pathlib import Path
 from typing import NamedTuple
 
 from .db import connect, note_asset_reference, now, uid
 from .job_state import JobError, JobStopped, check_active
-from .transcript import (AUDIO_NORMALIZATION_TIMEOUT, SPEECH_RECOGNITION_TIMEOUT, STT_CHUNK_TIMEOUT,
-                         clean_transcript, pcm_fingerprint, wav_chunks, write_progress)
+from .transcript import AUDIO_NORMALIZATION_TIMEOUT, SPEECH_RECOGNITION_TIMEOUT, clean_transcript
 
 RETRY_VIDEO_TTL = 24 * 60 * 60 * 1000
 MAX_CACHE_BYTES = 64 * 1024 * 1024
@@ -123,6 +120,35 @@ def register_upload(db, settings, course_id, note_id, job_id, item):
     return path
 
 
+def extra_speech_reserve(db, owner=None, *, editors=False):
+    # Ordinary uploads already reserve the maximum transcript size. Historical
+    # videos do not, so their unfinished recognition needs a separate reservation.
+    condition = 'WHERE s.extra_reserve>0'
+    if owner is not None:
+        condition += ' AND c.owner_id=?'
+    if editors:
+        condition += ' AND j.created_by<>c.owner_id'
+    return db.execute(f'''SELECT coalesce(sum(s.extra_reserve),0) FROM speech_checkpoints s
+        JOIN courses c ON c.id=s.course_id JOIN jobs j ON j.id=s.job_id {condition}''',
+                      (owner,) if owner is not None else ()).fetchone()[0]
+
+
+def editor_usage(db, owner_id):
+    saved = db.execute('SELECT percent FROM editor_storage_limits WHERE owner_id=?', (owner_id,)).fetchone()
+    percent = saved['percent'] if saved else 25
+    used = db.execute("""SELECT coalesce(sum(size),0) FROM (
+        SELECT max(a.size) AS size FROM assets a JOIN courses c ON c.id=a.course_id
+        LEFT JOIN jobs j ON j.id=a.job_id WHERE c.owner_id=?
+        AND NOT (a.mime LIKE 'video/%' AND coalesce(json_extract(j.payload,'$.temporaryVideo'),0)=1)
+        GROUP BY a.mime,CASE WHEN a.mime LIKE 'video/%' THEN a.path ELSE coalesce(a.sha256,a.path) END
+        HAVING max(coalesce(a.created_by,c.owner_id)=c.owner_id)=0)""", (owner_id,)).fetchone()[0]
+    reserved = db.execute("""SELECT count(*) * ? FROM assets a JOIN jobs j ON j.id=a.job_id
+        JOIN courses c ON c.id=a.course_id WHERE c.owner_id=? AND j.created_by<>c.owner_id
+        AND a.mime LIKE 'video/%' AND json_extract(j.payload,'$.temporaryVideo')=1
+        AND json_extract(j.payload,'$.transcriptAssetId') IS NULL""", (MAX_TRANSCRIPT_BYTES, owner_id)).fetchone()[0]
+    return percent, used + reserved + extra_speech_reserve(db, owner_id, editors=True)
+
+
 def storage_usage(db, owner=None):
     condition = 'WHERE c.owner_id=?' if owner is not None else ''
     identity = "mime,CASE WHEN mime LIKE 'video/%' THEN path ELSE coalesce(sha256,path) END" if owner is not None else 'path'
@@ -135,8 +161,8 @@ def storage_usage(db, owner=None):
         ), stored_blobs AS (SELECT max(size) AS size FROM usage WHERE NOT temporary GROUP BY {identity})
         SELECT (SELECT coalesce(sum(size),0) FROM stored_blobs) AS stored,
             coalesce(sum(CASE WHEN temporary THEN size ELSE 0 END),0) AS temporary,
-            coalesce(sum(CASE WHEN temporary AND pending THEN ? ELSE 0 END),0) AS reserved
-        FROM usage''', args).fetchone()
+            coalesce(sum(CASE WHEN temporary AND pending THEN ? ELSE 0 END),0) + ? AS reserved
+        FROM usage''', (*args, extra_speech_reserve(db, owner))).fetchone()
 
 
 def upload_charge(db, settings, item, owner=None):
@@ -203,7 +229,9 @@ def retry_video_available(settings, job):
     return path.parent == directory and regular_upload(path, settings.jobs)
 
 
-def discard_job_video(db, settings, job):
+def discard_job_video(db, settings, job, *, keep_checkpoint=False):
+    if not keep_checkpoint:
+        db.execute('DELETE FROM speech_checkpoints WHERE job_id=?', (job['id'],))
     asset = db.execute("SELECT * FROM assets WHERE id=? AND job_id=? AND mime LIKE 'video/%'",
                        (job.get('sourceAssetId'), job['id'])).fetchone()
     digest = job.get('sourceSha256') or (asset['sha256'] if asset else None)
@@ -243,27 +271,46 @@ def transcript_file(settings, asset):
 
 
 def set_job_transcript(db, job_id, asset_id, source_digest, reused):
+    # Only drop paid fragments in the transaction that publishes the complete TXT.
+    db.execute('DELETE FROM speech_checkpoints WHERE job_id=?', (job_id,))
     db.execute("""UPDATE jobs SET payload=json_set(payload,'$.transcriptAssetId',?,
         '$.sourceSha256',coalesce(?,json_extract(payload,'$.sourceSha256')),
         '$.transcriptReused',json(?)) WHERE id=?""", (asset_id, source_digest, json.dumps(reused), job_id))
 
 
+class TranscriptActor(NamedTuple):
+    sender: str
+    owner: str
+    authorized: str
+
+
+def check_transcript_quota(db, settings, actor):
+    """Historical videos, unlike new uploads, have no pre-existing TXT reservation."""
+    usage = storage_usage(db, actor.owner)
+    if actor.sender != actor.owner:
+        percent, used = editor_usage(db, actor.owner)
+        if used > settings.user_quota * percent // 100:
+            raise JobError('STORAGE_QUOTA', 'Лимит загрузок редакторов в этой категории исчерпан.')
+    if usage['stored'] + usage['reserved'] > settings.user_quota or sum(storage_usage(db)) > settings.total_quota:
+        raise JobError('STORAGE_QUOTA', 'Нет места для расшифровки. Освободите место перед повтором.')
+
+
 def transcript_actor(db, job, *, existing=False, external_settings=None):
-    row = db.execute("""SELECT j.created_by,j.status,j.payload,u.disabled,u.email AS owner_email,sender.email AS sender_email,
+    row = db.execute("""SELECT j.created_by,c.owner_id,j.status,j.payload,u.disabled,u.email AS owner_email,sender.email AS sender_email,
         json_extract(j.payload,'$.videoArchive') AS archive
         FROM jobs j JOIN courses c ON c.id=j.course_id JOIN users u ON u.id=c.owner_id
         LEFT JOIN users sender ON sender.id=j.created_by
         WHERE j.id=? AND j.course_id=?""", (job['id'], job['courseId'])).fetchone()
     if not row:
         raise JobStopped()
-    if row['archive'] == 'processing':
+    archive = row['archive'] == 'processing'
+    if archive:
         # The course owner authorizes conversion of a retained historical source.
         if row['disabled']:
             raise JobError('ACCESS_REVOKED', 'Права на запись в категорию отозваны.')
     elif not (existing and row['status'] == job.get('status') and row['status'] in ('ready', 'failed', 'cancelled')):
         check_active(db, job['id'])
     if external_settings:
-        archive = row['archive'] == 'processing'
         email = row['owner_email'] if archive else row['sender_email']
         payload = json.loads(row['payload'])
         if (payload.get('archiveSttProvider' if archive else 'sttProvider') != external_settings.stt_provider or
@@ -271,7 +318,7 @@ def transcript_actor(db, job, *, existing=False, external_settings=None):
             raise JobError('STT_CHANGED', 'Сервис распознавания изменился. Для отправки аудио повторите задание.')
         if not email or not external_settings.transcription_allowed(email):
             raise JobError('STT_FORBIDDEN', 'Для этого пользователя внешнее распознавание отключено.')
-    return row['created_by']
+    return TranscriptActor(row['created_by'], row['owner_id'], row['owner_id'] if archive else row['created_by'])
 
 
 def existing_job_transcript(settings, job, *, mark_reused):
@@ -297,22 +344,25 @@ def existing_job_transcript(settings, job, *, mark_reused):
 
 
 def insert_job_transcript(db, settings, job, source_digest, language, item, reused, key):
-    created_by = transcript_actor(db, job)
+    external = settings.stt_provider != 'local'
+    actor = transcript_actor(db, job, external_settings=settings if external else None)
     path = materialize_blob(db, settings, item)
     # The source may belong to another course. Only its immutable bytes are shared.
     name = Path(job.get('sourceName') or 'Расшифровка').stem + '.txt'
     db.execute("""INSERT INTO assets(id,course_id,name,mime,path,size,sha256,transcript_language,created_by)
         VALUES (?,?,?,'text/plain',?,?,?,?,?)""",
-               (item.id, job['courseId'], name, path, item.size, item.sha256, language, created_by))
+               (item.id, job['courseId'], name, path, item.size, item.sha256, language, actor.sender))
     if key:
         db.execute('INSERT INTO transcript_recognition VALUES (?,?,?,?)', (item.id, *key))
     set_job_transcript(db, job['id'], item.id, source_digest, reused)
+    if external and not job.get('temporaryVideo'):
+        check_transcript_quota(db, settings, actor)  # Also cover a full cache hit without a checkpoint.
 
 
 def reuse_recognition(settings, job, source_digest, key):
     with connect(settings) as db:
         db.execute('BEGIN IMMEDIATE')
-        transcript_actor(db, job)
+        transcript_actor(db, job, external_settings=settings if settings.stt_provider != 'local' else None)
         assets = db.execute("""SELECT DISTINCT a.path,a.size,a.sha256 FROM speech_results s
             JOIN assets a ON a.sha256=s.text_sha256 AND a.mime='text/plain'
             WHERE s.audio_sha256=? AND s.language=? AND s.engine=?""", key).fetchall()
@@ -387,45 +437,6 @@ def discard_prepared_audio(settings, job_id):
             path.unlink(missing_ok=True)
 
 
-def remote_transcript(settings, rpc, job, endpoint, digest, language):
-    directory = settings.jobs / job['id']
-    path = directory / 'recognition.wav'
-    if not regular_upload(path, settings.jobs):
-        raise JobError('FILE_MISSING', 'Подготовленная звуковая дорожка недоступна.')
-    parts = []
-    length = 0
-    deadline = time.monotonic() + SPEECH_RECOGNITION_TIMEOUT
-    try:
-        with wave.open(str(path), 'rb') as stream:
-            if pcm_fingerprint(stream)[0] != digest:
-                raise JobError('AUDIO_CHANGED', 'Подготовленная звуковая дорожка изменилась.')
-            stream.rewind()
-            write_progress(directory, 0)
-            for wav, percent in wav_chunks(stream):
-                with connect(settings) as db:
-                    transcript_actor(db, job, external_settings=settings)
-                if time.monotonic() >= deadline:
-                    raise JobError('STT_TIMEOUT', 'Истекло время распознавания записи.')
-                if wav is None:
-                    write_progress(directory, percent)
-                    continue
-                result = rpc(settings, settings.providers_url, '/speech/transcribe', {
-                    'audio': base64.b64encode(wav).decode('ascii'), 'language': language, 'profile': endpoint.identity,
-                }, timeout=STT_CHUNK_TIMEOUT + 30)
-                text = result.get('text')
-                if not isinstance(text, str):
-                    raise JobError('STT_RESPONSE', 'Сервис распознавания вернул некорректный ответ.')
-                if text.strip():
-                    length += len(text) + bool(parts)
-                    if length > MAX_TRANSCRIPT_CHARS:
-                        raise JobError('TRANSCRIPT_LIMIT', 'Расшифровка слишком большая.')
-                    parts.append(text.strip())
-                write_progress(directory, percent)
-    except (OSError, EOFError, ValueError, wave.Error):
-        raise JobError('INVALID_AUDIO', 'Не удалось прочитать подготовленную звуковую дорожку.') from None
-    return '\n'.join(parts)
-
-
 def prepare_transcript(settings, rpc, job, *, mark_reused=True):
     existing = existing_job_transcript(settings, job, mark_reused=mark_reused)
     if existing:
@@ -438,11 +449,12 @@ def prepare_transcript(settings, rpc, job, *, mark_reused=True):
         language = job.get('language')
         if language not in ('ru', 'en', 'auto'):
             language = 'ru'
+        endpoint = settings.stt_endpoint
         with connect(settings) as db:
-            transcript_actor(db, job)
+            transcript_actor(db, job, external_settings=settings if endpoint else None)
+        deadline = time.monotonic() + SPEECH_RECOGNITION_TIMEOUT
         video, source_digest = job_video(settings, job)
         body = {'jobId': job['id'], 'video': video.name, 'sourceJobId': video.parent.name, 'language': language}
-        endpoint = settings.stt_endpoint
         if endpoint:
             body['externalSpeech'] = True
         try:
@@ -457,7 +469,8 @@ def prepare_transcript(settings, rpc, job, *, mark_reused=True):
             text = reuse_recognition(settings, job, source_digest, key) if key else None
             if text is None:
                 if endpoint:
-                    result = {'text': remote_transcript(settings, rpc, job, endpoint, key[0], language)}
+                    from .remote_speech import remote_transcript
+                    result = {'text': remote_transcript(settings, rpc, job, endpoint, key, deadline)}
                 elif key:
                     result = rpc(settings, settings.media_url, '/transcribe',
                                  {**body, 'preparedAudio': key[0]}, timeout=SPEECH_RECOGNITION_TIMEOUT + 60)
@@ -467,6 +480,9 @@ def prepare_transcript(settings, rpc, job, *, mark_reused=True):
                     key = actual_key
                 text = clean_transcript(result.get('text') or '')
                 store_recognition(settings, job, source_digest, language, text, key)
+            elif endpoint:
+                logging.getLogger('lecturevault.speech').info('%s', json.dumps({
+                    'event': 'stt_cache', 'job_id': job['id'], 'cache': 'complete'}))
         finally:
             discard_prepared_audio(settings, job['id'])
     with connect(settings) as db:

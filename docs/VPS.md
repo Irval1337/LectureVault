@@ -52,7 +52,7 @@ LV_STT_ALLOWED_EMAILS=owner@example.org
 ```
 
 - [ ] Укажите разрешённые email через запятую. Оператор оплачивает их аудио. Значение `*` разрешает расход всем подтверждённым аккаунтам.
-- [ ] Для OpenRouter стандартные настройки — `https://openrouter.ai/api/v1` и `openai/whisper-large-v3`. При обрыве явный повтор может заново оплатить уже отправленные части. [OpenRouter Speech-to-Text](https://openrouter.ai/docs/guides/overview/multimodal/stt)
+- [ ] Для OpenRouter стандартные настройки — `https://openrouter.ai/api/v1` и `openai/whisper-large-v3`. Для Turbo укажите `LV_STT_MODEL=openai/whisper-large-v3-turbo`. По умолчанию для обеих моделей используется MP3 64 кбит/с, 16 кГц, моно, до 180 с. Для WAV задайте `LV_STT_FORMAT=wav`. [Настройки формата, повторов и логов](../README.md#распознавание-речи).
 - [ ] Для OpenAI используйте `LV_STT_PROVIDER=openai` (по умолчанию `https://api.openai.com/v1`, `whisper-1`). Совместимый сервис задаётся через `LV_STT_BASE_URL` и `LV_STT_MODEL`. Для локального whisper.cpp с загрузкой весов выберите `local`.
 
 ### Бесплатные конспекты для пользователей
@@ -78,6 +78,8 @@ dc ps
 ```
 
 Команды `smtp-password` и `stt-key` сохраняют скрытый ввод в отдельных томах с правами `0600`. Для `local` пропустите `stt-key`. Production-лимиты `LV_SERVICE_CPUS` и `LV_MEDIA_CPUS` по умолчанию равны 1.
+
+При обновлении сохраните тома и прежнее имя Compose-проекта. Обновите `api`, `worker`, `media`, `providers` и `web` вместе. Новые таблицы SQLite создаются автоматически, повторный ввод ключа не нужен. После изменения `.env.production` пересоздайте контейнеры: одного `restart` недостаточно. Проверьте `dc ps` и `dc logs --no-log-prefix worker | grep stt_chunk`. Для прерванного задания нажмите «Повторить» в очереди. Уже сохранённые фрагменты с теми же параметрами не отправятся. Если ответ был потерян до сохранения, повтор может повторно списать оплату за последний запрос; `LV_STT_AMBIGUOUS_RETRIES=0` запрещает автоматический повтор в таком случае.
 
 ## Проверка запуска
 

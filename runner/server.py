@@ -132,12 +132,15 @@ def file_fingerprint(path, identity):
 
 
 def engine_version(operation):
+    if operation == 'pcm':
+        # Remote STT already hashes the actual decoded samples. Version the encoding
+        # contract, not the entire image: an unrelated deploy must not void paid work.
+        return hashlib.sha256(b'pcm16-mono-16k/libmp3lame-cbr-xing-v1').hexdigest()
     # Package metadata covers dynamically linked codecs and Poppler/font updates.
     paths = [__file__, '/var/lib/dpkg/status']
-    if operation in ('speech', 'pcm'):
-        paths += ['/usr/bin/ffprobe', '/usr/bin/ffmpeg', transcription.__file__]
-        if operation == 'speech':
-            paths += ['/opt/whisper/bin/whisper-cli', WHISPER_MODEL, WHISPER_VAD]
+    if operation == 'speech':
+        paths += ['/usr/bin/ffprobe', '/usr/bin/ffmpeg', transcription.__file__,
+                  '/opt/whisper/bin/whisper-cli', WHISPER_MODEL, WHISPER_VAD]
     else:
         paths += ['/usr/bin/pdfinfo', '/usr/bin/pdftotext', '/usr/bin/pdftoppm']
     digest = hashlib.sha256(operation.encode())
@@ -235,6 +238,49 @@ def pcm_identity(audio):
             return transcription.pcm_fingerprint(stream)
     except (wave.Error, EOFError, OSError, ValueError):
         fail('INVALID_AUDIO', 'Не удалось прочитать звуковую дорожку.')
+
+
+class EncodeChunk(BaseModel):
+    jobId: str = Field(pattern=r'^[0-9a-f-]{36}$')
+    start: int = Field(ge=0, lt=transcription.MAX_VIDEO_SECONDS * PCM_SAMPLE_RATE)
+    frames: int = Field(gt=0, le=transcription.MAX_CHUNK_SECONDS * PCM_SAMPLE_RATE)
+    sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+    bitrate: int
+
+
+@app.post('/speech/encode', dependencies=[Depends(auth)])
+@serialized_media
+def encode_chunk(body: EncodeChunk):
+    if KIND != 'media':
+        raise HTTPException(404)
+    directory = JOBS / body.jobId
+    audio = directory / 'recognition.wav'
+    if directory.is_symlink() or audio.is_symlink() or not audio.is_file():
+        fail('FILE_MISSING', 'Подготовленная звуковая дорожка недоступна.')
+    if body.bitrate not in transcription.MP3_BITRATES:
+        fail('STT_CONFIG', 'Недопустимый битрейт кодирования.')
+    # Copy precisely the verified sample range. FFmpeg only sees this fragment,
+    # not the prepared track or any other job. A seekable output keeps gapless tags.
+    with tempfile.TemporaryDirectory(dir=directory, prefix='.speech-work-') as temporary:
+        scratch = Path(temporary)
+        source, target = scratch / 'part.pcm', scratch / 'part.mp3'
+        try:
+            with wave.open(str(audio), 'rb') as stream:
+                source.write_bytes(transcription.read_chunk(stream, body.start, body.frames, body.sha256))
+        except (wave.Error, EOFError, OSError, ValueError):
+            fail('AUDIO_CHANGED', 'Не удалось прочитать подготовленный звуковой фрагмент.')
+        limit = transcription.mp3_limit(body.frames, body.bitrate)
+        run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe',
+             '-f', 's16le', '-ar', str(PCM_SAMPLE_RATE), '-ac', '1', '-i', str(source), '-map_metadata', '-1',
+             '-c:a', 'libmp3lame', '-b:a', f'{body.bitrate}k', '-ar', str(PCM_SAMPLE_RATE), '-ac', '1',
+             '-threads', '1', '-id3v2_version', '0', '-write_xing', '1', str(target)],
+            cwd=scratch, timeout=transcription.STT_ENCODE_TIMEOUT, file_size_limit=limit)
+        if target.is_symlink() or not target.is_file() or target.stat().st_size > limit:
+            fail('INVALID_AUDIO', 'Некорректный выходной файл MP3.')
+        encoded = target.read_bytes()
+        if not transcription.mp3_header(encoded):
+            fail('INVALID_AUDIO', 'Не удалось подготовить MP3-фрагмент.')
+        return {'audio': base64.b64encode(encoded).decode('ascii')}
 
 
 def recognize(body, directory, audio):

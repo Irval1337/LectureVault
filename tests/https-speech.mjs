@@ -30,7 +30,10 @@ export async function checkSpeech(page) {
       if (!response.ok) throw Error(await response.text())
       return (await response.json()).id
     }, { base64: (reused ? webm : silence).toString('base64'), courseId, target })
-    if (!reused) await checkVideoRetry(page, id, webm)
+    if (!reused) {
+      await checkVideoRetry(page, id, webm)
+      await expect(page.locator('.recognition-details')).toContainText('Повторная попытка 1 из 3 через', { timeout: 30000 })
+    }
     await expect.poll(() => page.evaluate(async id => {
       const job = await (await fetch('/api/jobs/' + id)).json()
       if (job.status === 'failed') throw Error(job.errorCode + ' ' + job.error)
@@ -48,7 +51,7 @@ export async function checkSpeech(page) {
     expect(result.reused).toBe(reused)
     source = id
   }
-  console.log('PASS: HTTPS upload → FFmpeg → OpenRouter-compatible STT → Markdown and TXT, including cache reuse.')
+  console.log('PASS: HTTPS upload → FFmpeg MP3 → OpenRouter-compatible STT (429, Retry-After) → Markdown and TXT, including cache reuse.')
   await checkSharedGeneration(page, courseId, source)
 }
 

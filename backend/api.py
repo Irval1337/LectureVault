@@ -31,7 +31,7 @@ from .note_quota import NoteUsage
 from .generated_notes import save_generated_note
 from .db import (auth_cipher, connect, course_json, initialize, job_json, note_asset_ids,
                  note_asset_reference, note_json, now, replace_note_asset_ids, uid)
-from .media import (MAX_TRANSCRIPT_BYTES, RETRY_VIDEO_TTL, Upload, discard_job_video, retry_video_available,
+from .media import (MAX_TRANSCRIPT_BYTES, RETRY_VIDEO_TTL, Upload, discard_job_video, editor_usage, retry_video_available,
                     index_matching_legacy_uploads, media_result, register_upload, regular_upload,
                     remove_asset, storage_usage, transcript_file, upload_charge, queue_file_cleanup)
 from .note_export import filename as export_filename, localized_markdown, open_asset_fd, stream_archive, transcript_download_fd
@@ -261,7 +261,7 @@ def create_app(settings: Settings | None = None):
             return True
         return not (retained or job.get('transcriptAssetId') or (job.get('videoPath') and not job.get('temporaryVideo')))
 
-    def job_state(row):
+    def job_state(db, row):
         result = job_json(row)
         retryable = (row['status'] == 'failed' and result.get('videoArchive') not in ('queued', 'processing')
                      and row['error_code'] not in ('API_CHANGED', 'INVALID_MODEL', 'NOTE_QUOTA_RESULT'))
@@ -274,6 +274,13 @@ def create_app(settings: Settings | None = None):
                          'sttDestination', 'archiveSttProvider', 'archiveSttDestination', 'archiveExistingOnly'):
             result.pop(internal, None)
         if row['status'] == 'transcribing' and result.get('mode') == 'real':
+            if result.get('sttProvider') in ('openrouter', 'openai'):
+                checkpoint = db.execute('SELECT progress FROM speech_checkpoints WHERE job_id=? AND course_id=?',
+                                        (row['id'], row['course_id'])).fetchone()
+                if checkpoint and checkpoint['progress']:
+                    result['recognition'] = json.loads(checkpoint['progress'])
+                    result['recognitionPercent'] = result['recognition']['percent']
+                return result
             marker = settings.jobs / row['id'] / 'recognition.progress'
             try:
                 with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as file:
@@ -310,11 +317,13 @@ def create_app(settings: Settings | None = None):
             since = request.headers.get('X-LectureVault-Sync', '')
             if since == token:
                 running = db.execute(f"SELECT * FROM jobs WHERE status='transcribing' AND course_id IN ({marks})", ids)
-                progress = {row['id']: job_state(row).get('recognitionPercent') for row in running}
-                return {'sync': token, 'progress': progress}
+                active = [job_state(db, row) for row in running]
+                progress = {job['id']: job.get('recognitionPercent') for job in active}
+                details = {job['id']: job['recognition'] for job in active if 'recognition' in job}
+                return {'sync': token, 'progress': progress, **({'recognition': details} if details else {})}
             if since.partition('.')[0] == library_version:
                 jobs = db.execute(f'SELECT * FROM jobs WHERE course_id IN ({marks}) ORDER BY created_at', ids)
-                return {'sync': token, 'jobs': [job_state(row) for row in jobs]}
+                return {'sync': token, 'jobs': [job_state(db, row) for row in jobs]}
             by_id = {c['id']: c for c in courses}
             for row in db.execute(f'SELECT course_id,path,icon FROM category_folders WHERE course_id IN ({marks}) ORDER BY path', ids):
                 root = by_id[row['course_id']]
@@ -322,7 +331,7 @@ def create_app(settings: Settings | None = None):
                 if row['icon'] != 'folder':
                     root.setdefault('folderIcons', {})[row['path']] = row['icon']
             notes = [dict(id=row['id'], courseId=row['course_id'], category=row['path'] or '', title=row['title'], markdown='', contentLoaded=False, origin=row['origin'], revision=row['revision'], createdAt=row['created_at'], updatedAt=row['updated_at'], jobId=row['job_id'], isMock=bool(row['is_mock']), createdBy=row['created_by']) for row in db.execute(f'SELECT id,course_id,title,origin,revision,created_at,updated_at,job_id,is_mock,created_by,path FROM notes LEFT JOIN note_categories ON note_categories.note_id=notes.id WHERE course_id IN ({marks}) ORDER BY created_at', ids)]
-            jobs = [job_state(row) for row in db.execute(f'SELECT * FROM jobs WHERE course_id IN ({marks}) ORDER BY created_at', ids)]
+            jobs = [job_state(db, row) for row in db.execute(f'SELECT * FROM jobs WHERE course_id IN ({marks}) ORDER BY created_at', ids)]
         return {'version': 1, **({'sync': token} if since else {}), 'courses': courses, 'notes': notes, 'jobs': jobs,
                 'transcriptionProvider': settings.stt_provider,
                 **({'transcriptionHost': settings.stt_host, 'transcriptionTarget': settings.stt_target}
@@ -1391,21 +1400,6 @@ def create_app(settings: Settings | None = None):
                                   content_disposition_type='inline' if row['mime'].startswith('image/') else 'attachment',
                                   headers={'Cache-Control': 'private, no-store'})
 
-    def editor_usage(db, owner_id):
-        saved = db.execute('SELECT percent FROM editor_storage_limits WHERE owner_id=?', (owner_id,)).fetchone()
-        percent = saved['percent'] if saved else 25
-        used = db.execute("""SELECT coalesce(sum(size),0) FROM (
-            SELECT max(a.size) AS size FROM assets a JOIN courses c ON c.id=a.course_id
-            LEFT JOIN jobs j ON j.id=a.job_id WHERE c.owner_id=?
-            AND NOT (a.mime LIKE 'video/%' AND coalesce(json_extract(j.payload,'$.temporaryVideo'),0)=1)
-            GROUP BY a.mime,CASE WHEN a.mime LIKE 'video/%' THEN a.path ELSE coalesce(a.sha256,a.path) END
-            HAVING max(coalesce(a.created_by,c.owner_id)=c.owner_id)=0)""", (owner_id,)).fetchone()[0]
-        reserved = db.execute("""SELECT count(*) * ? FROM assets a JOIN jobs j ON j.id=a.job_id
-            JOIN courses c ON c.id=a.course_id WHERE c.owner_id=? AND j.created_by<>c.owner_id
-            AND a.mime LIKE 'video/%' AND json_extract(j.payload,'$.temporaryVideo')=1
-            AND json_extract(j.payload,'$.transcriptAssetId') IS NULL""", (MAX_TRANSCRIPT_BYTES, owner_id)).fetchone()[0]
-        return percent, used + reserved
-
     def check_quota(db, user_id, course_id=None, temporary=0, uploads=()):
         charged = db.execute('SELECT owner_id FROM courses WHERE id=?', (course_id,)).fetchone()['owner_id'] if course_id else user_id
         usage = storage_usage(db, charged)
@@ -1771,7 +1765,7 @@ def create_app(settings: Settings | None = None):
     @app.get('/api/jobs/{job_id}')
     def get_job(job_id: str, user_id=Depends(user)):
         with connect(settings) as db:
-            return job_state(entity(db, 'jobs', job_id, user_id))
+            return job_state(db, entity(db, 'jobs', job_id, user_id))
 
     def sender_job(db, job_id, user_id):
         row = entity(db, 'jobs', job_id, user_id, write=True)
@@ -1784,11 +1778,15 @@ def create_app(settings: Settings | None = None):
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             job = sender_job(db, job_id, user_id)
-            if job['status'] not in ('queued', 'waiting_generation'):
+            remote = (job['status'] == 'transcribing' and job.get('mode') == 'real'
+                      and job.get('sttProvider') in ('openrouter', 'openai') and not job.get('transcriptAssetId'))
+            if not remote and job['status'] not in ('queued', 'waiting_generation'):
                 raise HTTPException(409, 'Состояние задания уже изменилось.')
             db.execute("UPDATE jobs SET status='cancelled',completed_at=? WHERE id=?", (now(), job_id))
             if job.get('temporaryVideo'):
                 discard_job_video(db, settings, job)
+            else:
+                db.execute('DELETE FROM speech_checkpoints WHERE job_id=?', (job_id,))
         return {'ok': True}
 
     def pending_result(db, job_id, user_id):
@@ -1862,7 +1860,9 @@ def create_app(settings: Settings | None = None):
                 if item:
                     # Replacing a retained file is atomic with quota checks and queueing.
                     if job.get('temporaryVideo') or job['errorCode'] == 'SOURCE_MISSING':
-                        discard_job_video(db, settings, job)
+                        # Keep a live checkpoint until we can compare the normalized audio, not
+                        # just the container bytes (a remux can carry exactly the same sound).
+                        discard_job_video(db, settings, job, keep_checkpoint=retry_video_available(settings, job))
                     check_quota(db, user_id, job['courseId'], temporary=item.size)
                     path = save_upload(db, job['courseId'], None, job_id, item, user_id)
                     changes = dict(sourceName=item.name, sourceSize=item.size, videoPath=Path(path).name,

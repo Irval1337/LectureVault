@@ -2,8 +2,10 @@
 
 
 class JobError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, *, details=None):
         self.code, self.message = code, message
+        # Private runner metadata (e.g. retry policy and timings), never exposed by fail_job.
+        self.details = details or {}
         super().__init__(message)
 
 

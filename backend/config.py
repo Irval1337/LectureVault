@@ -2,7 +2,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
-from .transcript import SpeechEndpoint
+from .transcript import STT_RETRIES, SpeechEndpoint
 
 
 def flag(name, default=False):
@@ -28,6 +28,7 @@ class Settings:
     mail_from: str = os.environ.get('LV_MAIL_FROM', 'LectureVault <noreply@localhost>')
     mock_seconds: float = float(os.environ.get('LV_MOCK_SECONDS', '6'))
     stt_provider: str = field(default_factory=lambda: os.getenv('LV_STT_PROVIDER', 'local'))
+    stt_ambiguous_retries: int = field(default_factory=lambda: int(os.getenv('LV_STT_AMBIGUOUS_RETRIES') or 1))
     stt_allowed_emails: frozenset[str] = field(default_factory=lambda: frozenset(
         email.strip().casefold() for email in os.getenv('LV_STT_ALLOWED_EMAILS', '').split(',') if email.strip()))
     max_video: int = 512 * 1024 * 1024
@@ -42,6 +43,8 @@ class Settings:
             raise ValueError('LV_STT_PROVIDER must be local, openrouter or openai')
         if self.stt_provider != 'local':
             SpeechEndpoint.configured(self.stt_provider)
+            if not 0 <= self.stt_ambiguous_retries <= STT_RETRIES:
+                raise ValueError(f'LV_STT_AMBIGUOUS_RETRIES must be between 0 and {STT_RETRIES}')
         parsed = urlparse(self.public_url)
         if (self.environment not in {'development', 'test', 'production'} or parsed.scheme not in {'http', 'https'}
                 or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment):
