@@ -270,7 +270,8 @@ test('remote speech access is visible before upload and retry sends the video to
   let transcriptionHost = 'openrouter.ai'
   let transcriptionTarget = 'first-speech-target'
   await page.route('**/api/state', route => route.fulfill({
-    json: { ...snapshot, jobs: [job], transcriptionAllowed: allowed, transcriptionProvider, transcriptionHost, transcriptionTarget },
+    json: { ...snapshot, jobs: [job], transcriptionAllowed: allowed, transcriptionProvider,
+      ...(transcriptionProvider === 'local' ? {} : { transcriptionHost, transcriptionTarget }) },
   }))
   await page.route('**/api/providers', route => route.fulfill({ json: { providers: [
     { id: 'codex', name: 'Codex', connected: true, login: {}, models: [{ id: 'study', name: 'Study', efforts: [] }] },
@@ -360,6 +361,15 @@ test('remote speech access is visible before upload and retry sends the video to
   await archive.getByRole('button', { name: 'Распознать видео' }).click()
   expect(await (await archiving).headerValue('X-LectureVault-STT')).toBe(transcriptionTarget)
   await expect(archive.getByRole('alert')).toHaveText(rejected)
+  // A change to local Whisper omits the two remote fields in the next full snapshot.
+  transcriptionProvider = 'local'
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(archive).not.toContainText(transcriptionHost)
+  const localArchive = page.waitForRequest(archiveUrl)
+  await archive.getByRole('button', { name: 'Распознать видео' }).click()
+  expect(await (await localArchive).headerValue('X-LectureVault-STT')).toBe('local')
+  await expect(archive.getByRole('alert')).toHaveText(rejected)
+  transcriptionProvider = 'openai'
   allowed = false
   asset.archiveHasTranscript = true
   await page.reload()

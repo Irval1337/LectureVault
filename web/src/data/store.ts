@@ -82,7 +82,8 @@ async function refresh(force = false) {
         })
         const visibleNotes = new Set(notes.map(note => note.id))
         for (const id of noteCache.keys()) if (!visibleNotes.has(id)) noteCache.delete(id)
-        state = { ...state, ...payload, notes }; emit()
+        // A full local-STT snapshot omits the previous external recipient and target.
+        state = { ...payload, notes, expandedCourses: state.expandedCourses, readerTheme: state.readerTheme }; emit()
       }
       unsyncedWrites = false
       if (syncError) { syncError = ''; emit() }
