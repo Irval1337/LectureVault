@@ -135,12 +135,15 @@ test('reader uses rendered headings for links and handles a mobile drawer across
   await page.goto('/notes/' + article + '#section-' + encodeURIComponent('вывод'))
   const heading = page.getByRole('heading', { name: 'Вывод', exact: true })
   await expect(heading).toBeInViewport()
+  const belowToolbar = (element: Element) => element.getBoundingClientRect().top >= document.querySelector('.reader-page .topbar')!.getBoundingClientRect().bottom
+  await expect.poll(() => heading.evaluate(belowToolbar)).toBe(true)
   await page.getByRole('button', { name: 'Оглавление', exact: true }).click()
   await expect(page.locator('.mobile-toc a')).toHaveText(['Определения', 'Вывод'])
   await page.locator('.mobile-toc').getByRole('link', { name: 'Определения' }).click()
   const definitions = page.getByRole('heading', { name: 'Определения', exact: true })
   await expect(definitions).toBeInViewport()
   await expect.poll(() => definitions.evaluate(element => element.getBoundingClientRect().top)).toBeLessThan(120)
+  await expect.poll(() => definitions.evaluate(belowToolbar)).toBe(true)
 
   await page.getByRole('button', { name: 'Открыть навигацию' }).click()
   await expect(page.getByRole('dialog', { name: 'Навигация' })).toBeVisible()
