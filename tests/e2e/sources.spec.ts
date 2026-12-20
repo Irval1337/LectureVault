@@ -55,7 +55,8 @@ test('the example attaches a real PDF without spending an attempt; explicit gene
     await expect(page.locator('.pdf-chip')).toHaveCount(0)
     await expect(page.locator('#note-title')).toHaveValue('')
     await tryExample.click()
-    await expect(page.getByText(/Генерация начнётся только/)).toBeVisible()
+    await expect(page.getByText(/Генерация начнётся только/)).toContainText('может быть платной')
+    await expect(page.getByText(/Из PDF модель получит только текст/)).toBeVisible()
     for (const width of widths) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await capture(page, `source-example-${width}`)

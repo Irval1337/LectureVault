@@ -221,8 +221,9 @@ export function ConnectionSettings() {
   </section>
 }
 
-export function ProviderOptions({ value, onChange, onRefresh, onAvailabilityChange }: {
+export function ProviderOptions({ value, hasPdf, onChange, onRefresh, onAvailabilityChange }: {
   value: GenerationOptions
+  hasPdf: boolean
   onRefresh: () => void
   onChange: (changes: Partial<GenerationOptions>) => void
   onAvailabilityChange: (available: boolean) => void
@@ -308,6 +309,9 @@ export function ProviderOptions({ value, onChange, onRefresh, onAvailabilityChan
       {!manual && value.model && !model && <p className="field-hint">Сохранённая модель недоступна. Выберите модель из списка.</p>}
       {provider.catalogError && <p className="field-hint">{provider.catalogError} {manual && 'Введите идентификатор вручную.'}</p>}</div>
       {!!model?.efforts.length && <div><label className="field-label" htmlFor="generation-effort">Глубина рассуждения</label><select id="generation-effort" value={value.effort} onChange={event => onChange({ effort: event.target.value as GenerationOptions['effort'] })}>{model.efforts.map(effort => <option key={effort} value={effort}>{{low:'Низкая',medium:'Средняя',high:'Высокая',xhigh:'Максимальная'}[effort]}</option>)}</select></div>}</div>}
+    {hasPdf && ready && <p className="field-hint" role="status">{model?.supportsImages
+      ? 'Модель получит текст и изображения страниц PDF.'
+      : 'Из PDF модель получит только текст. Для сканов выберите модель с поддержкой изображений.'}</p>}
     {error && <ErrorNotice message={error}>
       <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Повторить</Button>
     </ErrorNotice>}

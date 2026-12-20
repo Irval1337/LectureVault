@@ -105,7 +105,7 @@ export function MaterialPicker({ value, blocked, busy, errors, onError, onChange
         {missingText && <p className="field-hint">После перезагрузки вставьте текст заново.</p>}
         <textarea id="source-text" rows={5} spellCheck={false} placeholder="Вставьте записи, статью или готовую расшифровку" value={text ?? ''}
           aria-invalid={!!errors.source} aria-describedby={errors.source ? 'source-error' : 'text-hint'} onChange={event => onChange({ ...value, missingText: false, missingSource: undefined, text: event.target.value, editedAt: Date.now() })}/>
-        <p className="field-hint" id="text-hint">До 1 000 000 символов · TXT в UTF-8</p>
+        <p className="field-hint" id="text-hint">До 1 000 000 символов · TXT в UTF-8. До отправки текст хранится только в этой вкладке.</p>
       </div> : kind !== 'pdf' && <button type="button" className={`dropzone ${dragging === 'main' ? 'dragging' : ''}`} aria-invalid={!!errors.source}
         aria-describedby={errors.source ? 'source-error' : missingSource ? 'missing-source' : undefined} onClick={() => fileInput.current?.click()} {...dropArea('main')}>
         <span className="upload-icon"><Upload size={22} strokeWidth={1.5}/></span>
@@ -123,7 +123,7 @@ export function MaterialPicker({ value, blocked, busy, errors, onError, onChange
             : <><Paperclip size={15}/>Добавить презентацию<span>Перетащите PDF · до 50 МБ</span></>}
         </button>}
     </div>
-    {example && pdf && <p className="field-hint" role="status"><a className="inline-action" href={exampleUrl} target="_blank" rel="noopener noreferrer">Открыть пример · 5 слайдов</a><br/>Генерация начнётся только после нажатия «Создать конспект» и использует лимит выбранной модели.</p>}
+    {example && pdf && <p className="field-hint" role="status"><a className="inline-action" href={exampleUrl} target="_blank" rel="noopener noreferrer">Открыть пример · 5 слайдов</a><br/>Генерация начнётся только после нажатия «Создать конспект». Она расходует лимит выбранной модели и может быть платной.</p>}
     {errors.pdf && <div><p id="pdf-error" className="field-error" role="alert">{errors.pdf}</p>{!missingPdf && !pdf && kind !== 'pdf' && <button type="button" className="inline-action" onClick={removePdf}>Продолжить без PDF</button>}</div>}
   </>
 }

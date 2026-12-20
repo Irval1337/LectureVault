@@ -80,6 +80,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
   useEffect(() => { if (!fromJob && !draftRef.current.upload) draftRef.current.errors = errors }, [errors, draftRef, fromJob])
   const [settingsUnavailable, setSettingsUnavailable] = useState(false)
   const { materials } = draft
+  const hasPdf = !!(sourceJob ? sourceJob.pdfName : materials.pdf)
   const recording = !sourceJob && (materials.kind === 'video' || materials.kind === 'audio')
   const blocked = recording && state.transcriptionAllowed === false
   const busy = !!upload || loadingExample
@@ -192,13 +193,12 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
             {errors.storage && writableCourses.some(course => course.id === draft.courseId && course.role === 'owner') && <> <Link to={'/settings?course=' + draft.courseId + '#storage'} state={{ fromGeneration: true }}>Открыть хранилище</Link></>}
           </p>}
           {sourceJob && errors.pdf && <p className="field-error" role="alert">{errors.pdf}</p>}
-          {(sourceJob ? sourceJob.pdfName : materials.pdf) && <label className="slide-limit">Иллюстрации в тексте<select value={draft.slideLimit ?? 'unlimited'} onChange={e => change('slideLimit', e.target.value === 'unlimited' ? null : Number(e.target.value))}>
+          {hasPdf && <label className="slide-limit">Иллюстрации в тексте<select value={draft.slideLimit ?? 'unlimited'} onChange={e => change('slideLimit', e.target.value === 'unlimited' ? null : Number(e.target.value))}>
             <option value="unlimited">{slidePolicy(null)}</option>
             {[0, 5, 10].map(n => <option key={n} value={n}>{slidePolicy(n)}</option>)}
             {draft.slideLimit != null && ![0, 5, 10].includes(draft.slideLimit) &&
               <option value={draft.slideLimit}>{slidePolicy(draft.slideLimit)}</option>}
           </select></label>}
-          {(sourceJob?.pdfName || materials.pdf) && !materials.example && <p className="field-hint">Для сканов и схем выберите модель с поддержкой изображений.</p>}
         </section>
         <section className="form-section"><div className="form-section-title"><h2>Конспект</h2></div>
           <fieldset className="preset-field"><legend className="field-label">Формат материала</legend><div className="length-options preset-options">{(['lecture', 'seminar'] as const).map(preset => <button type="button" key={preset} aria-pressed={draft.preset === preset} onClick={() => change('preset', preset)}>{preset === 'lecture' ? 'Лекция' : 'Семинар'}</button>)}</div></fieldset>
@@ -210,7 +210,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
       <div className="generation-layout generation-output">
         <section className="form-section generation-models">
           <div className="form-section-title"><h2>Генерация</h2></div>
-          <ProviderOptions key={providerVersion} value={draft} onAvailabilityChange={setCanGenerate}
+          <ProviderOptions key={providerVersion} value={draft} hasPdf={hasPdf} onAvailabilityChange={setCanGenerate}
             onRefresh={() => {
               refreshProviders(version => version + 1)
               setErrors(previous => ({ ...previous, provider: '' }))
