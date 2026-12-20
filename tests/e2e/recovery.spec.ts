@@ -281,6 +281,12 @@ test('remote speech access is visible before upload and retry sends the video to
   await expect(page.getByRole('button', { name: 'Создать конспект', exact: true })).toBeDisabled()
   allowed = true
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const recipient = page.getByText('Для распознавания аудио будет отправлено', { exact: false })
+  await expect(recipient).toContainText(transcriptionHost)
+  for (const kind of ['Аудио', 'PDF', 'Текст', 'Видео']) {
+    await page.getByRole('button', { name: kind, exact: true }).click()
+    await expect(recipient).toHaveCount(['Видео', 'Аудио'].includes(kind) ? 1 : 0)
+  }
   await page.getByLabel('Видеофайл', { exact: true }).setInputFiles({ name: 'Лекция.mp4', mimeType: 'video/mp4', buffer: Buffer.from('video') })
   const rejected = 'Сервис распознавания изменился. Обновите страницу.'
   let submitStatus = 409
@@ -309,6 +315,7 @@ test('remote speech access is visible before upload and retry sends the video to
   transcriptionTarget = 'second-speech-target'
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(retry).toBeEnabled()
+  await expect(recipient).toContainText(transcriptionHost)
   await expect(page.locator('.job-retry')).not.toContainText('оплачены повторно')
   let finish!: () => void
   const pause = new Promise<void>(resolve => { finish = resolve })
@@ -346,6 +353,7 @@ test('remote speech access is visible before upload and retry sends the video to
   await page.getByRole('button', { name: 'Оставить расшифровку' }).click()
   const archive = page.getByRole('dialog', { name: 'Оставить расшифровку?' })
   await expect(archive).not.toContainText('оплачены повторно')
+  await expect(archive).toContainText(transcriptionHost)
   const archiveUrl = '**/api/storage/assets/' + asset.id + '/archive'
   await page.route(archiveUrl, route => asset.archiveHasTranscript ? route.fulfill({ json: { ok: true } }) : route.fulfill({ status: 409, json: { detail: rejected } }))
   const archiving = page.waitForRequest(archiveUrl)

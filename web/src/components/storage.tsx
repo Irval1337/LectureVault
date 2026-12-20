@@ -9,7 +9,7 @@ import { Button } from './ui/button'
 import { ErrorNotice } from './ui/error-notice'
 import { Dialog } from './ui/dialog'
 import { ProgressMeter } from './ui/progress-meter'
-import { TranscriptionNotice } from './transcription-notice'
+import { SpeechRecipient, TranscriptionNotice } from './transcription-notice'
 
 type Kind = keyof typeof kinds
 type Item = {
@@ -55,7 +55,7 @@ function fileUses(group: Item[], notes: ReadonlyMap<string, Note>, jobs: Readonl
 }
 
 export function StorageSettings() {
-  const { notes, jobs, transcriptionTarget, transcriptionAllowed } = useLibrary()
+  const { notes, jobs, transcriptionTarget, transcriptionAllowed, transcriptionHost } = useLibrary()
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const location = useLocation()
@@ -210,6 +210,7 @@ export function StorageSettings() {
       description={action?.type === 'archive' ? existingTranscript ? 'Расшифровка TXT уже сохранена. LectureVault удалит исходное видео без отправки аудио на распознавание.' : 'LectureVault сохранит расшифровку в TXT, затем удалит исходное видео.' : action ? `${action.items[0].name} · Освободится ${fileSize(action.items[0].size)}.` : ''}>
       {action?.type === 'delete' && <p>{[...new Set(action.items.map(item => item.courseTitle))].join(', ')}{action.items.some(item => item.jobs.length) && ' · Файл исчезнет из связанных заданий.'}</p>}
       {archiveBlocked && <TranscriptionNotice />}
+      {action?.type === 'archive' && !existingTranscript && !archiveBlocked && <SpeechRecipient host={transcriptionHost}/>}
       <div className="dialog-actions">
         <Button variant="ghost" disabled={busy} onClick={() => { setAction(undefined); setError('') }}>Отмена</Button>
         <Button disabled={busy || archiveBlocked} onClick={() => void apply()}>{action?.type === 'archive' ? existingTranscript ? 'Оставить расшифровку' : 'Распознать видео' : 'Удалить файл'}</Button>

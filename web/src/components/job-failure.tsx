@@ -8,7 +8,7 @@ import { accept, fileError } from '../lib/source-file'
 import { Button } from './ui/button'
 import { ErrorNotice } from './ui/error-notice'
 import { trackUpload, type UploadNotice } from './upload-popup'
-import { TranscriptionNotice } from './transcription-notice'
+import { SpeechRecipient, TranscriptionNotice } from './transcription-notice'
 
 export type RetryUploads = { uploading: boolean; notifyUpload: (notice: UploadNotice) => void }
 type Props = RetryUploads & { job: Job; state: Transcription; ownsJob: boolean; canWrite: boolean }
@@ -73,6 +73,7 @@ export function JobFailure({ job, state, ownsJob, canWrite, uploading, notifyUpl
 
   const detail = <>
     {blocked && code !== 'STT_FORBIDDEN' && code !== 'STT_DISABLED' && <TranscriptionNotice/>}
+    {canRetry && transcribes && !blocked && <SpeechRecipient host={state.transcriptionHost}/>}
     {!blocked && !!until && !needsVideo && <small>{recording === 'audio' ? 'Аудио' : 'Видео'} доступно до <time dateTime={new Date(until).toISOString()}>
       {new Date(until).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
     </time></small>}

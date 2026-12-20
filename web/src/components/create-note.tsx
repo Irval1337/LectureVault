@@ -11,6 +11,7 @@ import { Button } from './ui/button'
 import { PageHeading } from './ui/page-heading'
 import { trackUpload, type UploadNotice } from './upload-popup'
 import { MaterialPicker } from './material-picker'
+import { SpeechRecipient } from './transcription-notice'
 import { materialErrors, materialMetadata, sourceFile, sourceTitle, type Materials } from '../lib/source-file'
 
 type Draft = {
@@ -204,7 +205,9 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
           <fieldset className="preset-field"><legend className="field-label">Формат материала</legend><div className="length-options preset-options">{(['lecture', 'seminar'] as const).map(preset => <button type="button" key={preset} aria-pressed={draft.preset === preset} onClick={() => change('preset', preset)}>{preset === 'lecture' ? 'Лекция' : 'Семинар'}</button>)}</div></fieldset>
           <fieldset><legend className="field-label">Объём</legend><div className="length-options">{(['short', 'medium', 'detailed'] as const).map(length => <button key={length} type="button" aria-pressed={!draft.wordGoal && draft.length === length} onClick={() => { change('wordGoal', ''); change('length', length) }}>{LENGTH_LABELS[length]}</button>)}</div></fieldset>
           <label className="word-limit"><span>Ориентир в словах <small>необязательно</small></span><input id="note-word-goal" type="number" min={100} max={5000} placeholder="По выбранному объёму" value={draft.wordGoal ?? ''} onChange={e => change('wordGoal', e.target.value)} aria-invalid={!!errors.wordGoal} aria-describedby={errors.wordGoal ? 'word-goal-error' : undefined} /></label>{errors.wordGoal && <p id="word-goal-error" className="field-error" role="alert">{errors.wordGoal}</p>}
-          {recording && <div className="field-group"><label className="field-label" htmlFor="transcript-language">Язык речи</label><select id="transcript-language" value={draft.language} onChange={event => change('language', event.target.value as Draft['language'])}><option value="ru">Русский</option><option value="en">English</option><option value="auto">Определить автоматически</option></select></div>}
+          {recording && <div className="field-group"><label className="field-label" htmlFor="transcript-language">Язык речи</label><select id="transcript-language" value={draft.language} onChange={event => change('language', event.target.value as Draft['language'])}><option value="ru">Русский</option><option value="en">English</option><option value="auto">Определить автоматически</option></select>
+            {!blocked && <SpeechRecipient host={state.transcriptionHost}/>}
+          </div>}
         </section>
       </div>
       <div className="generation-layout generation-output">
