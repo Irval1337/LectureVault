@@ -40,6 +40,8 @@ def configured(monkeypatch, tmp_path):
                 return provider.provider_status(body)
             if path == '/transcribe':
                 return {'text': 'Лекция с примерами'}
+            if path == '/slides':
+                return {'text': '[Слайд 1] Материал из презентации', 'pages': 1}
             if path == '/generate':
                 return provider.generate(provider.GenerateInput(**body))
             raise AssertionError(path)
@@ -158,6 +160,21 @@ def test_no_credentials_limits_replays_and_new_day(env, configured, monkeypatch)
     assert catalog(client)['remaining'] == 0
     monkeypatch.setattr(allowance, 'now', lambda: item['resetAt'])
     assert catalog(client)['remaining'] == 2
+
+
+def test_pdf_and_text_share_the_daily_budget_without_speech(env, configured):
+    client, settings, _, _ = env
+    settings.stt_provider = 'openrouter'
+    cid = course(client)
+    metadata = dict(courseId=cid, title='Лекция', provider='shared', model=MODEL, sharedTarget=catalog(client)['sharedTarget'])
+    for files in [{'pdf': ('example.pdf', b'%PDF-1.4 test')}, {'text': ('notes.txt', b'First topic')}]:
+        response = client.post('/api/jobs', data={'metadata': json.dumps(metadata)}, files=files)
+        assert response.status_code == 201
+        assert not worker.claim(settings, 'speech')
+        worker.run_job(settings, worker.claim(settings, 'generation'))
+    assert len(configured) == 2 and not catalog(client)['remaining']
+    assert client.post('/api/jobs', data={'metadata': json.dumps(metadata)}, files=files).status_code == 429
+    assert len(client.get('/api/state').json()['notes']) == 2
 
 
 def test_concurrent_uploads_cannot_overspend_one_remaining_attempt(env, monkeypatch):

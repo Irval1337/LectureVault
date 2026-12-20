@@ -178,7 +178,7 @@ def test_video_duration_limit_is_three_hours(monkeypatch, tmp_path, duration):
     else:
         with pytest.raises(HTTPException) as error:
             server.normalize_audio(tmp_path, video, audio)
-        assert error.value.detail == {'code': 'DURATION_LIMIT', 'message': 'Допустимо видео с длительностью до трёх часов.'}
+        assert error.value.detail == {'code': 'DURATION_LIMIT', 'message': 'Допустима запись длительностью до трёх часов.'}
         assert len(calls) == 1
 
 
@@ -190,7 +190,7 @@ def test_long_pdf_retains_full_text_and_page_numbers(monkeypatch, tmp_path):
     monkeypatch.setattr(server, 'run', lambda argv, **_kwargs: 'Pages: 120' if argv[0] == 'pdfinfo' else ('A' * 400 + '\f') * 120)
     with ThreadPoolExecutor(max_workers=1) as executor:
         with server.media_lock:
-            result = executor.submit(server.slides, server.SlidesInput(jobId='x', pdf='x')).result(timeout=2)
+            result = executor.submit(server.slides, server.SlidesInput(jobId='x', pdf='slides.pdf')).result(timeout=2)
     assert result['pages'] == 120 and not result['condensed']
     assert result['text'].count('A') == 48_000 and result['text'].endswith('[Слайд 120] ' + 'A' * 400)
 

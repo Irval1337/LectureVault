@@ -98,7 +98,7 @@ def serialized_media(function):
 
 def job_file(job_id, filename, source_job_id=None):
     blob = source_job_id == 'blobs'
-    pattern = r'[a-f0-9]{64}\.pdf' if blob else r'[0-9a-f-]{36}\.(mp4|mov|mkv|webm|pdf)'
+    pattern = r'[a-f0-9]{64}\.pdf' if blob else r'[0-9a-f-]{36}\.(mp4|mov|mkv|webm|mp3|m4a|wav|ogg|flac|pdf)'
     if not re.fullmatch(r'[0-9a-f-]{36}', job_id) or not re.fullmatch(pattern, filename):
         fail('INVALID_PATH', 'Некорректный идентификатор файла.')
     directory = JOBS / job_id
@@ -181,7 +181,7 @@ def transcribe(body: MediaInput):
     if KIND != 'media':
         raise HTTPException(404)
     if body.video.endswith('.pdf'):
-        fail('INVALID_PATH', 'Некорректный идентификатор видео.')
+        fail('INVALID_PATH', 'Некорректный идентификатор записи.')
     directory, video = job_file(body.jobId, body.video, body.sourceJobId)
     with tempfile.TemporaryDirectory(dir=directory, prefix='.speech-work-') as temporary:
         scratch = Path(temporary)
@@ -197,7 +197,12 @@ def transcribe(body: MediaInput):
             version = engine_version('speech')
             return {'text': recognize(body, scratch, audio), 'duration': duration,
                     'audioSha256': digest, 'engineVersion': version}
-        duration = normalize_audio(scratch, video, audio)
+        try:
+            duration = normalize_audio(scratch, video, audio)
+        except HTTPException as error:
+            if isinstance(error.detail, dict) and error.detail.get('code') == 'CLI_FAILED':
+                fail('INVALID_AUDIO', 'Запись повреждена или в ней нет доступной звуковой дорожки. Выберите другой файл.')
+            raise
         if body.prepareAudio:
             digest, _ = pcm_identity(audio)
             version = engine_version('pcm' if body.externalSpeech else 'speech')
@@ -211,7 +216,7 @@ def normalize_audio(directory, video, audio):
     reported = info.get('format', {}).get('duration')
     duration = None if reported in (None, '', 'N/A') else float(reported)
     if duration is not None and not 0 < duration <= transcription.MAX_VIDEO_SECONDS:
-        fail('DURATION_LIMIT', 'Допустимо видео с длительностью до трёх часов.')
+        fail('DURATION_LIMIT', 'Допустима запись длительностью до трёх часов.')
     # Streaming WebM can omit its duration. Decode one extra second to detect overlong audio,
     # including recordings whose declared container duration is shorter than the audio.
     limit = transcription.MAX_VIDEO_SECONDS + 1
@@ -226,7 +231,7 @@ def normalize_audio(directory, video, audio):
     except (wave.Error, EOFError, OSError):
         fail('INVALID_AUDIO', 'Не удалось прочитать звуковую дорожку.')
     if not 0 < audio_duration <= transcription.MAX_VIDEO_SECONDS:
-        fail('DURATION_LIMIT', 'Допустимо видео с длительностью до трёх часов.')
+        fail('DURATION_LIMIT', 'Допустима запись длительностью до трёх часов.')
     return duration if duration is not None else audio_duration
 
 
@@ -304,10 +309,10 @@ def recognize(body, directory, audio):
     with output.open('rb') as transcript:
         raw = transcript.read(MAX_TRANSCRIPT_BYTES + 1)
     if len(raw) > MAX_TRANSCRIPT_BYTES:
-        fail('TRANSCRIPT_LIMIT', 'Расшифровка слишком длинная. Разделите видео на более короткие записи.')
+        fail('TRANSCRIPT_LIMIT', 'Расшифровка слишком длинная. Разделите запись на несколько частей.')
     text = transcription.clean_transcript(raw.decode('utf-8'))
     if len(text) > MAX_TRANSCRIPT_CHARS:
-        fail('TRANSCRIPT_LIMIT', 'Расшифровка слишком длинная. Разделите видео на более короткие записи.')
+        fail('TRANSCRIPT_LIMIT', 'Расшифровка слишком длинная. Разделите запись на несколько частей.')
     return text
 
 
@@ -320,8 +325,15 @@ pdf_extract_slot = threading.BoundedSemaphore(1)
 
 @app.post('/slides', dependencies=[Depends(auth)])
 def slides(body: SlidesInput):
+    if not body.pdf.endswith('.pdf'):
+        fail('INVALID_PATH', 'Некорректный идентификатор презентации.')
     with pdf_extract_slot:
-        return cached_output('pdf-text', body, body.pdf, extract_slides)
+        try:
+            return cached_output('pdf-text', body, body.pdf, extract_slides)
+        except HTTPException as error:
+            if isinstance(error.detail, dict) and error.detail.get('code') == 'CLI_FAILED':
+                fail('INVALID_PDF', 'Не удалось прочитать PDF. Проверьте, что он не повреждён и открывается без пароля.')
+            raise
 
 
 def extract_slides(_body, directory, pdf):

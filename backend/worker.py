@@ -14,7 +14,8 @@ from .slides import embed_slides
 from .note_quota import NoteUsage
 from .config import Settings
 from .job_state import JobError, JobStopped, check_active
-from .media import collect_storage_garbage, discard_job_video, discard_prepared_audio, media_result, prepare_transcript, retry_video_available
+from .media import (collect_storage_garbage, discard_job_video, discard_prepared_audio, media_result,
+                    prepare_transcript, read_job_text, retry_video_available)
 from .db import connect, job_json, note_asset_reference, now
 from .generated_notes import discard_expired_results, save_generated_note
 from .providers import DETAILED_GENERATION_SECONDS, MAX_NOTE_CHARS, MAX_SLIDE_IMAGES, MAX_SLIDE_IMAGE_BYTES, SLIDE_ANALYSIS_TIMEOUT
@@ -173,6 +174,14 @@ def pdf_materials(settings, job, provider_url, selection):
         db.execute("""UPDATE jobs SET payload=json_set(payload,'$.slidesReused',json(?),
             '$.slideTextCondensed',?,'$.slidesPartial',json(?)) WHERE id=?""",
                    (json.dumps(reused), int(bool(result.get('condensed'))), json.dumps(partial), job['id']))
+    if not slides.strip() and not images:
+        if partial:
+            if job.get('sourceKind') == 'pdf':
+                raise JobError('TIMEOUT', 'Не удалось прочитать презентацию за отведённое время. Повторите попытку.')
+        elif not job.get('supportsImages'):
+            raise JobError('IMAGE_MODEL_REQUIRED', 'В PDF не найден текст. Выберите модель с поддержкой изображений или добавьте PDF с текстом.')
+        else:
+            raise JobError('NO_MATERIAL', 'Не удалось получить текст или изображения из PDF. Проверьте презентацию.')
     return slides, pages, images
 
 
@@ -196,7 +205,12 @@ def run_job(settings, row):
             markdown = (Path(__file__).resolve().parents[1] / 'fixtures/demo-note.md').read_text()
             markdown += '\n\n## Сравнение\n\n| Способ | Свойство |\n| --- | --- |\n| Репликация | Избыточность |\n\n![Демонстрация](/demo-replication.svg)\n\n*Mock: источник не анализировался.*\n'
         else:
-            if row['status'] == WAITING_GENERATION:
+            kind = job.get('sourceKind', 'video')
+            if kind == 'pdf':
+                transcript = ''
+            elif kind == 'text':
+                transcript = read_job_text(settings, job)
+            elif row['status'] == WAITING_GENERATION:
                 transcript = prepare_transcript(settings, rpc, job, mark_reused=False)
             else:
                 transcript = transcribe_job(settings, job)
@@ -211,9 +225,12 @@ def run_job(settings, row):
             if job.get('pdfPath') or job.get('pdfAssetId'):
                 set_stage(settings, job_id, 'preparing')
                 slides, slide_count, slide_images = pdf_materials(settings, job, provider_url, selection)
+            if not (transcript.strip() or slides.strip() or slide_images):
+                raise JobError('NO_MATERIAL', 'Нет доступных материалов для конспекта. Добавьте файл или текст заново.')
             set_stage(settings, job_id, 'generating')
             timeout = DETAILED_GENERATION_SECONDS if job['length'] == 'detailed' and not job.get('targetWords') else 300
-            material = {'transcript': transcript, 'slides': slides, 'pageCount': slide_count, 'slideImages': slide_images}
+            material = {'sourceKind': kind, 'transcript': transcript, 'slides': slides,
+                        'pageCount': slide_count, 'slideImages': slide_images}
             options = {key: job.get(key) for key in ('title', 'preset', 'targetWords', 'length', 'instructions')}
             options['slideLimit'] = job.get('slideLimit', 6)
             result = rpc(settings, provider_url, '/generate', {**selection, **options, **material}, timeout=timeout + 30)
@@ -275,10 +292,15 @@ def run_recognition(settings, row):
         release_temporary_video(settings, job['id'])
 
 
+# A missing TXT does not imply speech: PDF jobs have no transcript at all.
+NEEDS_SPEECH = """coalesce(json_extract(j.payload,'$.mode'),'real')='real'
+    AND coalesce(json_extract(j.payload,'$.sourceKind'),'video') IN ('video','audio')
+    AND json_extract(j.payload,'$.transcriptAssetId') IS NULL"""
+
+
 def speech_busy(db):
-    return db.execute("""SELECT 1 FROM jobs WHERE json_extract(payload,'$.videoArchive')='processing'
-        OR (status IN ('acquiring','transcribing') AND json_extract(payload,'$.mode')='real'
-            AND json_extract(payload,'$.transcriptAssetId') IS NULL) LIMIT 1""").fetchone() is not None
+    return db.execute(f"""SELECT 1 FROM jobs j WHERE json_extract(payload,'$.videoArchive')='processing'
+        OR (status IN ('acquiring','transcribing') AND {NEEDS_SPEECH}) LIMIT 1""").fetchone() is not None
 
 
 def claim(settings, lane=None):
@@ -286,13 +308,12 @@ def claim(settings, lane=None):
         db.execute('BEGIN IMMEDIATE')
         if lane == 'speech' and speech_busy(db):
             return None
-        needs_speech = "coalesce(json_extract(j.payload,'$.mode'),'real')='real' AND json_extract(j.payload,'$.transcriptAssetId') IS NULL"
         if lane == 'speech':
-            eligibility = f"j.status='queued' AND ({needs_speech})"
+            eligibility = f"j.status='queued' AND ({NEEDS_SPEECH})"
         elif lane == 'generation':
-            eligibility = f"(j.status=? OR (j.status='queued' AND NOT ({needs_speech})))"
+            eligibility = f"(j.status=? OR (j.status='queued' AND NOT ({NEEDS_SPEECH})))"
         else:
-            eligibility = f"j.status='queued' AND (NOT ? OR NOT ({needs_speech}))"
+            eligibility = f"j.status='queued' AND (NOT ? OR NOT ({NEEDS_SPEECH}))"
         args = () if lane == 'speech' else ((WAITING_GENERATION,) if lane == 'generation' else (speech_busy(db),))
         # CLI requests share an account profile lock. Only the provider lane waits for that profile.
         if lane != 'speech':
@@ -321,7 +342,8 @@ def recover_interrupted(settings):
         db.execute("""UPDATE jobs SET payload=json_set(payload,'$.failedStage',status),status='failed',
             completed_at=?,error_code='INTERRUPTED',error=CASE
                 WHEN json_extract(payload,'$.mode')='real' AND
-                  (status='generating' OR (status='preparing' AND json_extract(payload,'$.supportsImages')=1)
+                  (status='generating' OR (status='preparing' AND json_extract(payload,'$.supportsImages')=1
+                    AND json_extract(payload,'$.pdfAssetId') IS NOT NULL)
                    OR (status='transcribing' AND coalesce(json_extract(payload,'$.sttProvider'),'local')<>'local'))
                 THEN 'Обработка прервана перезапуском. Внешний провайдер мог принять запрос. При повторе возможна повторная оплата.'
                 ELSE 'Обработка прервана перезапуском.' END

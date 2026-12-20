@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -414,6 +415,7 @@ class GenerationSelection(Identity):
 
 
 class GenerateInput(GenerationSelection):
+    sourceKind: Literal['video', 'audio', 'text', 'pdf'] = 'video'
     targetWords: int | None = Field(default=None, ge=100, le=5000)
     slideLimit: int | None = Field(default=6, ge=0, le=24)
     pageCount: int = Field(default=0, ge=0, le=500)
@@ -753,6 +755,8 @@ class NoteSection:
 
 
 def generate_note(body: GenerateInput, snapshot=None):
+    if not (body.transcript.strip() or body.slides.strip() or body.slideImages):
+        fail('NO_MATERIAL', 'В источнике нет доступного текста или изображений.')
     config, option = generation_context(body, snapshot)
     if any(body.pageCount and image.page > body.pageCount for image in body.slideImages):
         fail('INVALID_SLIDE', 'Номер изображения выходит за пределы презентации.')
@@ -774,7 +778,8 @@ def generate_note(body: GenerateInput, snapshot=None):
         words = (max(1, round(body.targetWords * (part.size() or len(part.images)) / max(1, source.size() or len(images))))
                  if is_section and body.targetWords else None)
         characters = round(note_size * part.size() / max(1, source.size())) if detailed and note_size >= 8_000 else None
-        system = note_instructions(body, words=words, characters=characters, section=is_section, first=first)
+        system = note_instructions(body, words=words, characters=characters, section=is_section, first=first,
+                                   has_text=bool(part.transcript), has_slides=bool(part.slides or part.images))
         data = {'title': body.title, 'format': 'семинар с задачами' if body.preset == 'seminar' else 'лекция',
                 'preferences': body.instructions, 'transcript': part.transcript, 'slides': part.slides}
         if previous_outline:
@@ -808,6 +813,8 @@ def generate_note(body: GenerateInput, snapshot=None):
         if not isinstance(markdown, str) or not markdown.strip():
             fail('OUTPUT_LIMIT', 'Провайдер не вернул текст конспекта.')
         markdown = markdown.strip()
+        if markdown == '[[no_material]]':
+            return
         if not first:
             # Keep the document's title even if a model emits another level-one heading.
             markdown = re.sub(r'\A# (?=\S)', '## ', markdown)
@@ -819,6 +826,8 @@ def generate_note(body: GenerateInput, snapshot=None):
         del previous_outline[:-24]
 
     render(source)
+    if not sections:
+        fail('NO_MATERIAL', 'Недостаточно содержательного материала. Проверьте текст и читаемость слайдов.')
     return {'markdown': '\n\n'.join(sections), 'provider': body.provider, 'model': body.model}
 
 

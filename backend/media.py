@@ -12,14 +12,16 @@ from typing import NamedTuple
 
 from .db import connect, note_asset_reference, now, uid
 from .job_state import JobError, JobStopped, check_active
+from .sources import MAX_TEXT_BYTES, MAX_TEXT_CHARS, RECORDING_MIMES, source_text
 from .transcript import AUDIO_NORMALIZATION_TIMEOUT, SPEECH_RECOGNITION_TIMEOUT, clean_transcript
 
 RETRY_VIDEO_TTL = 24 * 60 * 60 * 1000
 MAX_CACHE_BYTES = 64 * 1024 * 1024
 MAX_CACHE_ENTRIES = 2048
-MAX_TRANSCRIPT_CHARS = 1_000_000
-MAX_TRANSCRIPT_BYTES = MAX_TRANSCRIPT_CHARS * 4
-TEMPORARY_VIDEO = "a.mime LIKE 'video/%' AND coalesce(json_extract(j.payload,'$.temporaryVideo'),0)=1"
+MAX_TRANSCRIPT_CHARS = MAX_TEXT_CHARS
+MAX_TRANSCRIPT_BYTES = MAX_TEXT_BYTES
+RECORDING = "(a.mime LIKE 'video/%' OR a.mime LIKE 'audio/%')"
+TEMPORARY_RECORDING = f"{RECORDING} AND coalesce(json_extract(j.payload,'$.temporaryVideo'),0)=1"
 BLOB_SUFFIXES = {'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png',
                  'image/webp': '.webp', 'text/plain': '.txt'}
 _result_locks = [threading.Lock() for _ in range(64)]
@@ -111,7 +113,7 @@ def materialize_blob(db, settings, item):
 def register_upload(db, settings, course_id, note_id, job_id, item):
     """The caller holds a write transaction and owns the newly uploaded temporary file."""
     path = item.path
-    if not item.mime.startswith('video/'):
+    if not item.mime.startswith(RECORDING_MIMES):
         path = materialize_blob(db, settings, item)
     db.execute('INSERT INTO assets(id,course_id,note_id,job_id,name,mime,path,size,sha256) VALUES (?,?,?,?,?,?,?,?,?)',
                (item.id, course_id, note_id, job_id, item.name, item.mime, path, item.size, item.sha256))
@@ -136,29 +138,29 @@ def extra_speech_reserve(db, owner=None, *, editors=False):
 def editor_usage(db, owner_id):
     saved = db.execute('SELECT percent FROM editor_storage_limits WHERE owner_id=?', (owner_id,)).fetchone()
     percent = saved['percent'] if saved else 25
-    used = db.execute("""SELECT coalesce(sum(size),0) FROM (
+    used = db.execute(f"""SELECT coalesce(sum(size),0) FROM (
         SELECT max(a.size) AS size FROM assets a JOIN courses c ON c.id=a.course_id
         LEFT JOIN jobs j ON j.id=a.job_id WHERE c.owner_id=?
-        AND NOT (a.mime LIKE 'video/%' AND coalesce(json_extract(j.payload,'$.temporaryVideo'),0)=1)
-        GROUP BY a.mime,CASE WHEN a.mime LIKE 'video/%' THEN a.path ELSE coalesce(a.sha256,a.path) END
+        AND NOT ({TEMPORARY_RECORDING})
+        GROUP BY a.mime,CASE WHEN {RECORDING} THEN a.path ELSE coalesce(a.sha256,a.path) END
         HAVING max(coalesce(a.created_by,c.owner_id)=c.owner_id)=0)""", (owner_id,)).fetchone()[0]
-    reserved = db.execute("""SELECT count(*) * ? FROM assets a JOIN jobs j ON j.id=a.job_id
+    reserved = db.execute(f"""SELECT count(*) * ? FROM assets a JOIN jobs j ON j.id=a.job_id
         JOIN courses c ON c.id=a.course_id WHERE c.owner_id=? AND j.created_by<>c.owner_id
-        AND a.mime LIKE 'video/%' AND json_extract(j.payload,'$.temporaryVideo')=1
+        AND {TEMPORARY_RECORDING}
         AND json_extract(j.payload,'$.transcriptAssetId') IS NULL""", (MAX_TRANSCRIPT_BYTES, owner_id)).fetchone()[0]
     return percent, used + reserved + extra_speech_reserve(db, owner_id, editors=True)
 
 
 def storage_usage(db, owner=None):
     condition = 'WHERE c.owner_id=?' if owner is not None else ''
-    identity = "mime,CASE WHEN mime LIKE 'video/%' THEN path ELSE coalesce(sha256,path) END" if owner is not None else 'path'
+    identity = f"a.mime,CASE WHEN {RECORDING} THEN a.path ELSE coalesce(a.sha256,a.path) END" if owner is not None else 'path'
     args = (owner, MAX_TRANSCRIPT_BYTES) if owner is not None else (MAX_TRANSCRIPT_BYTES,)
     return db.execute(f'''WITH usage AS (
-        SELECT a.size,a.path,a.mime,a.sha256,({TEMPORARY_VIDEO}) AS temporary,
+        SELECT a.size,a.path,a.mime,a.sha256,({TEMPORARY_RECORDING}) AS temporary,
             json_extract(j.payload,'$.transcriptAssetId') IS NULL AS pending
         FROM assets a JOIN courses c ON c.id=a.course_id
         LEFT JOIN jobs j ON j.id=a.job_id {condition}
-        ), stored_blobs AS (SELECT max(size) AS size FROM usage WHERE NOT temporary GROUP BY {identity})
+        ), stored_blobs AS (SELECT max(size) AS size FROM usage a WHERE NOT temporary GROUP BY {identity})
         SELECT (SELECT coalesce(sum(size),0) FROM stored_blobs) AS stored,
             coalesce(sum(CASE WHEN temporary THEN size ELSE 0 END),0) AS temporary,
             coalesce(sum(CASE WHEN temporary AND pending THEN ? ELSE 0 END),0) + ? AS reserved
@@ -232,7 +234,7 @@ def retry_video_available(settings, job):
 def discard_job_video(db, settings, job, *, keep_checkpoint=False):
     if not keep_checkpoint:
         db.execute('DELETE FROM speech_checkpoints WHERE job_id=?', (job['id'],))
-    asset = db.execute("SELECT * FROM assets WHERE id=? AND job_id=? AND mime LIKE 'video/%'",
+    asset = db.execute(f"SELECT * FROM assets a WHERE id=? AND job_id=? AND {RECORDING}",
                        (job.get('sourceAssetId'), job['id'])).fetchone()
     digest = job.get('sourceSha256') or (asset['sha256'] if asset else None)
     if asset:
@@ -251,6 +253,20 @@ def discard_job_video(db, settings, job, *, keep_checkpoint=False):
             queue_file_cleanup(db, path)
     db.execute("""UPDATE jobs SET payload=json_set(json_remove(payload,'$.sourceAssetId',
         '$.videoPath','$.temporaryVideo','$.videoExpiresAt'),'$.sourceSha256',?) WHERE id=?""", (digest, job['id']))
+
+
+def read_job_text(settings, job):
+    # A TXT provided by the author shares the asset/ACL/export machinery, but
+    # is not a speech result and must never be cleaned, cached as STT or re-transcribed.
+    with connect(settings) as db:
+        asset = db.execute("""SELECT path FROM assets WHERE id=? AND course_id=?
+            AND mime='text/plain' AND transcript_language IS NULL""",
+            (job.get('transcriptAssetId'), job['courseId'])).fetchone()
+    if asset and regular_upload(Path(asset['path']), settings.data / 'assets'):
+        text = source_text(Path(asset['path']))
+        if text:
+            return text
+    raise JobError('TEXT_MISSING', 'Исходный текст недоступен. Создайте задание и добавьте текст заново.')
 
 
 def transcript_file(settings, asset):
@@ -405,13 +421,13 @@ def store_recognition(settings, job, source_digest, language, text, key):
 
 def job_video(settings, job):
     with connect(settings) as db:
-        asset = db.execute("""SELECT path,sha256 FROM assets WHERE id=? AND job_id=? AND course_id=?
-            AND mime LIKE 'video/%'""", (job.get('sourceAssetId'), job['id'], job['courseId'])).fetchone()
+        asset = db.execute(f"""SELECT path,sha256 FROM assets a WHERE id=? AND job_id=? AND course_id=?
+            AND {RECORDING}""", (job.get('sourceAssetId'), job['id'], job['courseId'])).fetchone()
     if not asset and (job.get('sourceAssetId') or not job.get('videoPath')):
-        raise JobError('SOURCE_MISSING', 'Исходное видео недоступно. Для повторной попытки выберите видеофайл.')
+        raise JobError('SOURCE_MISSING', 'Исходная запись недоступна. Выберите файл заново.')
     path = Path(asset['path']) if asset else settings.jobs / job['id'] / job['videoPath']
     if not regular_upload(path, settings.jobs) or path.parent.parent != settings.jobs:
-        raise JobError('SOURCE_MISSING', 'Исходное видео недоступно. Для повторной попытки выберите видеофайл.')
+        raise JobError('SOURCE_MISSING', 'Исходная запись недоступна. Выберите файл заново.')
     digest = asset['sha256'] if asset else job.get('sourceSha256')
     if not digest:
         with path.open('rb') as stream:

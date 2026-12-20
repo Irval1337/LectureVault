@@ -31,7 +31,8 @@ from .note_quota import NoteUsage
 from .generated_notes import save_generated_note
 from .db import (auth_cipher, connect, course_json, initialize, job_json, note_asset_ids,
                  note_asset_reference, note_json, now, replace_note_asset_ids, uid)
-from .media import (MAX_TRANSCRIPT_BYTES, RETRY_VIDEO_TTL, Upload, discard_job_video, editor_usage, retry_video_available,
+from .sources import MAX_TEXT_BYTES, RECORDING_MIMES, audio_mime, is_recording, source_text
+from .media import (MAX_TRANSCRIPT_BYTES, RETRY_VIDEO_TTL, TEMPORARY_RECORDING, Upload, discard_job_video, editor_usage, retry_video_available,
                     index_matching_legacy_uploads, media_result, register_upload, regular_upload,
                     remove_asset, storage_usage, transcript_file, upload_charge, queue_file_cleanup)
 from .note_export import filename as export_filename, localized_markdown, open_asset_fd, stream_archive, transcript_download_fd
@@ -254,8 +255,18 @@ def create_app(settings: Settings | None = None):
             db.execute('SELECT 1')
         return {'ok': True}
 
+    def retry_block(job):
+        if job['errorCode'] == 'NOTE_QUOTA_RESULT':
+            return 'Сохраните готовый результат без повторного вызова модели.'
+        if job['errorCode'] in ('API_CHANGED', 'INVALID_MODEL', 'IMAGE_MODEL_REQUIRED'):
+            return 'Создайте задание с актуальными настройками модели.'
+        if (job['errorCode'] in ('TEXT_MISSING', 'INVALID_PDF', 'PDF_PAGE_LIMIT', 'PDF_TEXT_LIMIT', 'NO_MATERIAL')
+                or (job.get('sourceKind') == 'text' and not job.get('transcriptAssetId'))
+                or (job.get('sourceKind') == 'pdf' and not job.get('pdfAssetId'))):
+            return 'Создайте новое задание с доступными материалами.'
+
     def retry_needs_video(job, retained):
-        if job.get('mode') == 'mock':
+        if not is_recording(job) or job.get('mode') == 'mock':
             return False
         if job['errorCode'] == 'SOURCE_MISSING':
             return True
@@ -264,13 +275,13 @@ def create_app(settings: Settings | None = None):
     def job_state(db, row):
         result = job_json(row)
         retryable = (row['status'] == 'failed' and result.get('videoArchive') not in ('queued', 'processing')
-                     and row['error_code'] not in ('API_CHANGED', 'INVALID_MODEL', 'NOTE_QUOTA_RESULT'))
+                     and not retry_block(result))
         retained = retryable and retry_video_available(settings, result)
         if not retained:
             result.pop('videoExpiresAt', None)
         result['retryNeedsVideo'] = retryable and retry_needs_video(result, retained)
         result['canRetry'] = retryable and not result['retryNeedsVideo']
-        for internal in ('apiBase', 'sharedTarget', 'sourceSha256', 'videoPath', 'temporaryVideo', 'videoArchive', 'videoArchiveError',
+        for internal in ('apiBase', 'sharedTarget', 'sourceSha256', 'videoPath', 'pdfPath', 'temporaryVideo', 'videoArchive', 'videoArchiveError',
                          'sttDestination', 'archiveSttProvider', 'archiveSttDestination', 'archiveExistingOnly'):
             result.pop(internal, None)
         if row['status'] == 'transcribing' and result.get('mode') == 'real':
@@ -998,15 +1009,15 @@ def create_app(settings: Settings | None = None):
 
     job_asset_keys = ('sourceAssetId', 'pdfAssetId', 'transcriptAssetId')
 
-    def temporary_video(db, asset):
-        return asset['mime'].startswith('video/') and db.execute(
+    def temporary_recording(db, asset):
+        return asset['mime'].startswith(RECORDING_MIMES) and db.execute(
             "SELECT 1 FROM jobs WHERE id=? AND json_extract(payload,'$.temporaryVideo')=1",
             (asset['job_id'],)).fetchone() is not None
 
     def copy_asset_reference(db, asset, target_id, note_id, job_id, uploader):
         # A Markdown reference must not turn a temporary upload into a permanent copy.
-        if temporary_video(db, asset):
-            raise HTTPException(409, 'Нельзя перенести ссылку на временное видео.')
+        if temporary_recording(db, asset):
+            raise HTTPException(409, 'Нельзя перенести ссылку на временную запись.')
         copy_id = uid()
         db.execute("""INSERT INTO assets(id,course_id,note_id,job_id,name,mime,path,size,sha256,
             transcript_language,legacy_source_sha256,created_by)
@@ -1273,10 +1284,11 @@ def create_app(settings: Settings | None = None):
 
     async def store_file(file: UploadFile, directory: Path, limit: int, kind: str, leases):
         field = 'pdf' if kind == 'pdf' else 'source'
-        label = {'video': 'Видео', 'pdf': 'PDF', 'image': 'Изображение'}[kind]
+        label = {'video': 'Видео', 'audio': 'Аудио', 'text': 'Текст', 'pdf': 'PDF', 'image': 'Изображение'}[kind]
         filename = (file.filename or '').replace('\\', '/').split('/')[-1]
         suffix = Path(filename).suffix.lower()
-        allowed = {'video': {'.mp4', '.mkv', '.mov', '.webm'}, 'pdf': {'.pdf'}, 'image': {'.png', '.jpg', '.jpeg', '.webp'}}[kind]
+        allowed = {'video': {'.mp4', '.mkv', '.mov', '.webm'}, 'audio': {'.mp3', '.wav', '.m4a', '.ogg', '.flac'},
+                   'text': {'.txt'}, 'pdf': {'.pdf'}, 'image': {'.png', '.jpg', '.jpeg', '.webp'}}[kind]
         if suffix not in allowed:
             raise HTTPException(422, {'field': field, 'message': f'{label}: неподдерживаемый формат.'})
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1297,7 +1309,9 @@ def create_app(settings: Settings | None = None):
                 while chunk := file.file.read(1024 * 1024):
                     size += len(chunk)
                     if size > limit:
-                        raise HTTPException(413, {'field': field, 'message': f'{label}: файл превышает лимит {limit // 1024 // 1024} МБ.'})
+                        message = ('Текст превышает лимит в 1 000 000 символов.' if kind == 'text'
+                                   else f'{label}: файл превышает лимит {limit // 1024 // 1024} МБ.')
+                        raise HTTPException(413, {'field': field, 'message': message})
                     if not head:
                         head = chunk[:32]
                     digest.update(chunk)
@@ -1311,6 +1325,12 @@ def create_app(settings: Settings | None = None):
                 mime = 'application/pdf'
             elif kind == 'video' and ((suffix in {'.mp4', '.mov'} and head[4:8] == b'ftyp') or (suffix in {'.mkv', '.webm'} and head.startswith(b'\x1aE\xdf\xa3'))):
                 mime = 'video/mp4' if suffix in {'.mp4', '.mov'} else 'video/webm'
+            elif kind == 'audio':
+                mime = audio_mime(suffix, head)
+            elif kind == 'text':
+                if not await run_in_threadpool(source_text, path):
+                    raise HTTPException(422, {'field': field, 'message': 'Нужен непустой текст в UTF-8 до 1 000 000 символов.'})
+                mime = 'text/plain'
             elif kind == 'image':
                 if suffix == '.png' and head.startswith(b'\x89PNG\r\n\x1a\n'):
                     mime = 'image/png'
@@ -1385,7 +1405,7 @@ def create_app(settings: Settings | None = None):
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             row = entity(db, 'assets', asset_id, user_id)
-            if temporary_video(db, row):
+            if temporary_recording(db, row):
                 raise HTTPException(404, 'Файл недоступен.')
             path = Path(row['path'])
             if not any(regular_upload(path, root) for root in (settings.data, settings.jobs)):
@@ -1412,10 +1432,10 @@ def create_app(settings: Settings | None = None):
                        if charged == user_id else 'В хранилище владельца этой категории недостаточно места.')
             raise HTTPException(507, {'code': 'STORAGE_QUOTA', 'message': message})
         if usage['temporary'] + temporary > settings.user_quota:
-            raise HTTPException(507, 'Дождитесь расшифровки загруженных видео и попробуйте снова.')
+            raise HTTPException(507, 'Дождитесь расшифровки загруженных записей и попробуйте снова.')
         if temporary:
-            sender_temporary = db.execute("""SELECT coalesce(sum(a.size),0) FROM assets a JOIN jobs j ON j.id=a.job_id
-                WHERE j.created_by=? AND a.mime LIKE 'video/%' AND json_extract(j.payload,'$.temporaryVideo')=1""", (user_id,)).fetchone()[0]
+            sender_temporary = db.execute(f"""SELECT coalesce(sum(a.size),0) FROM assets a JOIN jobs j ON j.id=a.job_id
+                WHERE j.created_by=? AND {TEMPORARY_RECORDING}""", (user_id,)).fetchone()[0]
             if sender_temporary + temporary > settings.user_quota:
                 raise HTTPException(507, 'Дождитесь завершения ваших загрузок.')
         if charged != user_id and needed:
@@ -1440,7 +1460,7 @@ def create_app(settings: Settings | None = None):
             WHERE c.owner_id=? ORDER BY a.size DESC,a.id""", (user_id,)).fetchall()
 
     def storage_key(asset):
-        return (asset['mime'], asset['path'] if asset['mime'].startswith('video/') else asset['sha256'] or asset['path'])
+        return (asset['mime'], asset['path'] if asset['mime'].startswith(RECORDING_MIMES) else asset['sha256'] or asset['path'])
 
     def asset_in_use(db, asset):
         return db.execute("""SELECT 1 FROM jobs WHERE course_id=? AND
@@ -1494,13 +1514,17 @@ def create_app(settings: Settings | None = None):
             items = []
             groups = {}
             for row in storage_items(db, user_id):
-                kind = 'video' if row['mime'].startswith('video/') else 'pdf' if row['mime'] == 'application/pdf' else 'transcript' if row['transcript_language'] else 'image'
+                kind = row['mime'].split('/')[0]
+                if row['mime'] == 'application/pdf':
+                    kind = 'pdf'
+                elif row['transcript_language'] is not None:
+                    kind = 'transcript'
                 in_use = row['job_id'] in active_jobs or row['id'] in active_assets
                 notes = linked_notes.get((row['course_id'], row['id']), {})
                 item = dict(id=row['id'], name=row['name'], size=row['size'], kind=kind, courseId=row['course_id'],
                                   courseTitle=row['course_title'], jobId=row['linked_job'], jobTitle=row['job_title'],
                                   noteId=next(iter(notes), row['linked_note']), notes=list(notes.values()), jobs=jobs.get(row['id'], []),
-                                  inUse=in_use, referenced=bool(notes), temporary=bool(row['temporary']) and kind == 'video',
+                                  inUse=in_use, referenced=bool(notes), temporary=bool(row['temporary']) and kind in ('video', 'audio'),
                                   conversion=row['conversion'] if kind == 'video' else None,
                                   conversionError=row['conversion_error'] if kind == 'video' else None,
                                   canArchive=kind == 'video' and bool(row['job_id']) and not row['temporary'] and not in_use and not notes)
@@ -1560,7 +1584,7 @@ def create_app(settings: Settings | None = None):
 
     def unlink_storage_asset(db, asset):
         job = db.execute('SELECT * FROM jobs WHERE id=? AND course_id=?', (asset['job_id'], asset['course_id'])).fetchone()
-        if job and asset['mime'].startswith('video/') and job_json(job).get('sourceAssetId') == asset['id']:
+        if job and asset['mime'].startswith(RECORDING_MIMES) and job_json(job).get('sourceAssetId') == asset['id']:
             discard_job_video(db, settings, job_json(job))
             return
         db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.transcriptAssetId')
@@ -1603,8 +1627,16 @@ def create_app(settings: Settings | None = None):
             raise HTTPException(409, 'Параметры повторной отправки изменились. Проверьте уже созданное задание в очереди.')
         return {'id': previous['id']}
 
+    async def validate_parts(request, allowed):
+        # FastAPI normally takes the last occurrence of a scalar upload field.
+        # Never silently omit a second file from a potentially paid job.
+        form = await request.form()
+        if any(name not in allowed or len(form.getlist(name)) != 1 for name in form):
+            raise HTTPException(422, {'field': 'source', 'message': 'Выберите один основной материал и не более одного PDF.'})
+
     @app.post('/api/jobs', status_code=201)
-    async def create_job(metadata: str = Form(max_length=12000), video: UploadFile | None = File(default=None),
+    async def create_job(request: Request, metadata: str = Form(max_length=12000), video: UploadFile | None = File(default=None),
+                         audio: UploadFile | None = File(default=None), text: UploadFile | None = File(default=None),
                          pdf: UploadFile | None = File(default=None), target: str = Header('local', alias='X-LectureVault-STT'),
                          request_key: UUID4 | None = Header(None, alias='Idempotency-Key'),
                          user_id=Depends(user), leases=Depends(upload_leases)):
@@ -1616,9 +1648,14 @@ def create_app(settings: Settings | None = None):
             raise HTTPException(422, 'Проверьте параметры задания.')
         if not body.title.strip():
             raise HTTPException(422, 'Введите название конспекта.')
+        await validate_parts(request, {'metadata', 'video', 'audio', 'text', 'pdf'})
+        recording = video or audio
+        files = [file for file in (video, audio, text, pdf) if file is not None]
+        if (sum(file is not None for file in (video, audio, text)) > 1 or
+                (files and (body.reuseJobId or body.sourceType == 'url'))):
+            raise HTTPException(422, {'field': 'source', 'message': 'Выберите видео, аудио или текст. К ним можно добавить один PDF.'})
         # Preserve existing submission signatures for personal providers.
         request_parameters = body.model_dump_json(exclude={'sharedTarget'} if body.provider != 'shared' else None)
-        files = [file for file in (video, pdf) if file is not None]
 
         def signature(digests):
             attachments = [(file.filename, digest) for file, digest in zip(files, digests, strict=True)]
@@ -1639,24 +1676,24 @@ def create_app(settings: Settings | None = None):
         with connect(settings) as db:
             access(db, body.courseId, user_id, write=True)
             check_folder(db, body.courseId, body.category)
-            if body.mode == 'real' and not body.reuseJobId:
+            if body.mode == 'real' and recording:
                 require_transcription(db, user_id, target)
             check_job_capacity(db, user_id)
             check_note_quota(db, body.courseId)
             check_quota(db, user_id, course_id=body.courseId)
         if body.reuseJobId:
-            if body.mode != 'real' or video or pdf or body.sourceType != 'file':
+            if body.mode != 'real' or body.sourceType != 'file':
                 raise HTTPException(422, 'Выберите один источник для нового конспекта.')
             with connect(settings) as db:
                 reusable_materials(db, body, user_id)
         elif body.sourceType == 'url':
             if body.mode == 'real':
-                raise HTTPException(422, 'Обработка URL отключена. Загрузите локальный видеофайл.')
+                raise HTTPException(422, 'Обработка ссылок отключена. Добавьте файл или текст.')
             parsed = urlparse(body.sourceName)
             if parsed.scheme not in ['http', 'https'] or not parsed.hostname or parsed.username or parsed.password:
                 raise HTTPException(422, 'Укажите корректную HTTP(S)-ссылку без логина и пароля.')
-        elif not video:
-            raise HTTPException(422, 'Повторно выберите видеофайл для загрузки.')
+        elif not files:
+            raise HTTPException(422, {'field': 'source', 'message': 'Добавьте видео, аудио, текст или PDF.'})
         if body.mode == 'real':
             if body.provider == 'shared':
                 selected = await run_in_threadpool(shared.check, settings, user_id, target=body.sharedTarget, model=body.model)
@@ -1694,18 +1731,26 @@ def create_app(settings: Settings | None = None):
             if body.mode == 'real' and body.provider == 'openai' and selected.get('baseUrl'):
                 payload['apiBase'] = selected['baseUrl']
             payload['timestamps'] = False
-            if video:
-                item = await store_file(video, directory, settings.max_video, 'video', leases)
+            if recording:
+                kind = 'audio' if audio else 'video'
+                item = await store_file(recording, directory, settings.max_video, kind, leases)
                 assets.append(item)
-                payload.update(sourceName=item.name, sourceSize=item.size, videoPath=Path(item.path).name,
+                payload.update(sourceKind=kind, sourceName=item.name, sourceSize=item.size,
                                sourceAssetId=item.id, sourceSha256=item.sha256, temporaryVideo=True,
                                videoExpiresAt=now() + RETRY_VIDEO_TTL)
+            if text:
+                root = settings.data / 'assets'
+                item = await store_file(text, root, MAX_TEXT_BYTES, 'text', leases)
+                assets.append(item)
+                payload.update(sourceKind='text', sourceName=item.name, sourceSize=item.size, transcriptAssetId=item.id)
+                await run_in_threadpool(index_matching_legacy_uploads, settings, body.courseId, item, root)
             if pdf:
                 item = await store_file(pdf, directory, settings.max_pdf, 'pdf', leases)
                 assets.append(item)
-                payload.update(pdfName=item.name, pdfPath=Path(item.path).name, pdfAssetId=item.id)
-            if pdf:
-                await run_in_threadpool(index_matching_legacy_uploads, settings, body.courseId, assets[-1], settings.jobs)
+                payload.update(pdfName=item.name, pdfAssetId=item.id)
+                if not recording and not text:
+                    payload.update(sourceKind='pdf', sourceName=item.name, sourceSize=item.size)
+                await run_in_threadpool(index_matching_legacy_uploads, settings, body.courseId, item, settings.jobs)
             with connect(settings) as db:
                 db.execute('BEGIN IMMEDIATE')
                 if request_key:
@@ -1721,17 +1766,19 @@ def create_app(settings: Settings | None = None):
                 check_note_quota(db, body.courseId)
                 if body.reuseJobId:
                     payload.update(reusable_materials(db, body, user_id))
-                    payload.update(sttProvider=None, sttDestination=None)
-                elif body.mode == 'real':
-                    payload['sttProvider'], payload['sttDestination'] = require_transcription(db, user_id, target)
-                check_quota(db, user_id, body.courseId, uploads=assets[-1:] if pdf else (),
-                            temporary=assets[0].size if payload.get('temporaryVideo') else 0)
+                if body.mode == 'real':
+                    payload['sttProvider'], payload['sttDestination'] = require_transcription(db, user_id, target) if recording else (None, None)
+                check_quota(db, user_id, body.courseId, uploads=assets[1:] if recording else assets,
+                            temporary=assets[0].size if recording else 0)
                 consume_limit(db, 'jobs-day:' + user_id, 30, 86400)
                 if body.provider == 'shared':
                     shared.availability(db, user_id, selected, reserve=True)
                 for item in assets:
-                    path = save_upload(db, body.courseId, None, job_id, item, user_id)
-                    payload['pdfPath' if item.mime == 'application/pdf' else 'videoPath'] = Path(path).name
+                    if item.mime == 'text/plain':
+                        save_upload(db, body.courseId, None, None, item, user_id)
+                    else:
+                        path = save_upload(db, body.courseId, None, job_id, item, user_id)
+                        payload['pdfPath' if item.mime == 'application/pdf' else 'videoPath'] = Path(path).name
                 db.execute('INSERT INTO jobs(id,course_id,created_by,payload,status,created_at) VALUES (?,?,?,?,?,?)', (job_id, body.courseId, user_id, json.dumps(payload, ensure_ascii=False), 'queued', now()))
                 if request_key:
                     db.execute('INSERT INTO job_submissions(user_id,request_key,signature,job_id) VALUES (?,?,?,?)',
@@ -1747,19 +1794,26 @@ def create_app(settings: Settings | None = None):
         if source['course_id'] != body.courseId:
             raise HTTPException(422, 'Сохраните новый конспект в категории исходных материалов.')
         job = job_json(source)
-        transcript_id = job.get('transcriptAssetId')
-        transcript = db.execute("SELECT * FROM assets WHERE id=? AND course_id=? AND mime='text/plain'",
-                                (transcript_id, body.courseId)).fetchone()
-        if not transcript or not regular_upload(Path(transcript['path']), settings.data / 'assets'):
-            raise HTTPException(409, 'Расшифровка недоступна. Загрузите исходное видео.')
-        materials = dict(transcriptAssetId=transcript_id, sourceName=job.get('sourceName') or transcript['name'],
-                         language=job.get('language') or 'ru')
+        if job['errorCode'] in ('INVALID_PDF', 'PDF_PAGE_LIMIT', 'PDF_TEXT_LIMIT', 'TEXT_MISSING'):
+            raise HTTPException(409, 'Проверьте исходные материалы и добавьте их заново.')
+        materials = {'fromSaved': True}
+        if transcript_id := job.get('transcriptAssetId'):
+            transcript = db.execute("SELECT * FROM assets WHERE id=? AND course_id=? AND mime='text/plain'",
+                                    (transcript_id, body.courseId)).fetchone()
+            if not transcript or not regular_upload(Path(transcript['path']), settings.data / 'assets'):
+                raise HTTPException(409, 'Текст исходного задания недоступен. Добавьте материалы заново.')
+            materials.update(transcriptAssetId=transcript_id, sourceKind=job.get('sourceKind', 'video'),
+                             sourceName=job.get('sourceName') or transcript['name'], language=job.get('language') or 'ru')
+        elif not job.get('pdfAssetId'):
+            raise HTTPException(409, 'Материалы недоступны. Добавьте их заново.')
         if job.get('pdfAssetId'):
             pdf = db.execute("SELECT * FROM assets WHERE id=? AND course_id=? AND mime='application/pdf'",
                              (job['pdfAssetId'], body.courseId)).fetchone()
             if not pdf or not regular_upload(Path(pdf['path']), settings.jobs):
                 raise HTTPException(409, 'Презентация исходного задания недоступна.')
             materials.update(pdfAssetId=pdf['id'], pdfPath=Path(pdf['path']).name, pdfName=pdf['name'])
+            if not transcript_id:
+                materials.update(sourceKind='pdf', sourceName=pdf['name'], sourceSize=pdf['size'])
         return materials
 
     @app.get('/api/jobs/{job_id}')
@@ -1821,32 +1875,34 @@ def create_app(settings: Settings | None = None):
             raise HTTPException(409, 'Состояние задания уже изменилось.')
         if job.get('videoArchive') in ('queued', 'processing'):
             raise HTTPException(409, 'Дождитесь сохранения расшифровки исходного видео.')
-        if job['errorCode'] == 'NOTE_QUOTA_RESULT':
-            raise HTTPException(409, 'Сохраните готовый результат без повторного вызова модели.')
-        if job['errorCode'] in ('API_CHANGED', 'INVALID_MODEL'):
-            raise HTTPException(409, 'Создайте задание с актуальными настройками модели.')
+        if reason := retry_block(job):
+            raise HTTPException(409, reason)
         retained = retry_video_available(settings, job)
         if not retained and retry_needs_video(job, retained) != uploading:
-            message = ('Исходное видео удалено. Выберите видеофайл для повторной попытки.' if not uploading
+            message = ('Исходная запись удалена. Выберите файл для повторной попытки.' if not uploading
                        else 'Для повторной попытки уже есть исходные материалы.')
             raise HTTPException(409, message)
         check_job_capacity(db, user_id)
         check_note_quota(db, job['courseId'])
-        if job.get('mode') != 'mock' and (uploading or not job.get('transcriptAssetId')):
+        if is_recording(job) and job.get('mode') != 'mock' and (uploading or not job.get('transcriptAssetId')):
             return job, require_transcription(db, user_id, target)
         return job, (None, None)
 
     @app.post('/api/jobs/{job_id}/retry')
-    async def retry_job(job_id: str, video: UploadFile | None = File(default=None),
-                        target: str = Header('local', alias='X-LectureVault-STT'), user_id=Depends(user), leases=Depends(upload_leases)):
+    async def retry_job(request: Request, job_id: str, video: UploadFile | None = File(default=None),
+                        audio: UploadFile | None = File(default=None), target: str = Header('local', alias='X-LectureVault-STT'),
+                        user_id=Depends(user), leases=Depends(upload_leases)):
         item = None
+        recording = video or audio
         with connect(settings) as db:
-            previous, _ = check_retry(db, job_id, user_id, target, uploading=video is not None)
+            previous, _ = check_retry(db, job_id, user_id, target, uploading=recording is not None)
+        kind = previous.get('sourceKind', 'video')
+        await validate_parts(request, {kind} if is_recording(previous) else set())
         if previous.get('provider') == 'shared':
             selected = await run_in_threadpool(shared.check, settings, user_id, target=previous.get('sharedTarget'),
                                                model=previous.get('model', ''))
-        if video is not None:
-            item = await store_file(video, settings.jobs / job_id, settings.max_video, 'video', leases)
+        if recording:
+            item = await store_file(recording, settings.jobs / job_id, settings.max_video, kind, leases)
         try:
             with connect(settings) as db:
                 db.execute('BEGIN IMMEDIATE')
