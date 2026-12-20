@@ -58,6 +58,7 @@ test('a sticky parent link returns from a long note opened directly, with no dep
     await expect(page.locator('.note-list-row').getByRole('link', { name: title })).toBeVisible()
     expect(await page.evaluate(() => scrollY)).toBe(0)
   }
+  expect((await page.request.delete(`/api/courses/${courseId}`, { headers })).ok()).toBe(true)
 })
 
 test('menus respect roles, short viewports, scrolling and Escape inside a mobile drawer', async ({ page, accounts, browser }) => {
@@ -108,5 +109,8 @@ test('menus respect roles, short viewports, scrolling and Escape inside a mobile
     await page.mouse.move(1, 1)
     await page.evaluate(() => window.scrollTo(0, scrollY > 0 ? 0 : document.body.scrollHeight))
     await expect(actions).toHaveCount(0)
-  } finally { await guest.close() }
+  } finally {
+    await guest.close()
+    expect((await page.request.delete(`/api/courses/${courseId}`, { headers })).ok()).toBe(true)
+  }
 })

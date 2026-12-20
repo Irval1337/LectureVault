@@ -104,6 +104,12 @@ test('drop a subcategory below the tree to make it a top-level category', async 
   await page.goto(`/courses/${courseId}?` + new URLSearchParams({ folder: 'Практикум' }))
   const sidebar = page.locator('.desktop-sidebar')
   const source = sidebar.locator('.folder-branch').getByRole('link', { name: 'Практикум', exact: true })
+  // The worker shares an account. Keep actual blank space below the tree to test
+  // dropping there, independently of how many folders previous cases created.
+  await expect(source).toBeVisible()
+  const treeBottom = await sidebar.locator('.explorer').evaluate(tree => tree.getBoundingClientRect().bottom)
+  const { width, height } = page.viewportSize()!
+  if (treeBottom + 140 > height) await page.setViewportSize({ width, height: Math.ceil(treeBottom) + 140 })
   const from = (await source.boundingBox())!
   await page.mouse.move(from.x + 24, from.y + from.height / 2)
   await page.mouse.down()
