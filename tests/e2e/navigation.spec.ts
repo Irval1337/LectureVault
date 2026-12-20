@@ -38,6 +38,14 @@ test('a sticky parent link returns from a long note opened directly, with no dep
     expect(await page.evaluate(() => scrollY > 1200 && document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: shots + `reader-scrolled-${width}.png`, animations: 'disabled' })
     const actions = page.getByLabel('Действия заметки', { exact: true })
+    // Dismiss in the very same task, before the browser dispatches details.toggle.
+    expect(await actions.evaluate(trigger => {
+      trigger.click()
+      const open = () => !!document.querySelector('.action-menu-popover:popover-open')
+      const shown = open()
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      return shown && !open() && document.activeElement === trigger
+    })).toBe(true)
     await actions.click()
     const menu = await checkMenu(page)
     await expect(menu.getByRole('link', { name: 'Открыть', exact: true })).toHaveCount(0)
