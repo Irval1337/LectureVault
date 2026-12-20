@@ -1,22 +1,38 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type RefObject } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
-import { ChevronDown, FileText, Folder, Paperclip, Upload, X } from 'lucide-react'
+import { ChevronDown, FileText, Folder } from 'lucide-react'
 import { erasedUser } from '../data/note-drafts'
 import { library, useSession } from '../data/store'
 import { ApiError } from '../data/api'
-import { slidePolicy, LENGTH_LABELS, type AppState, type JobInput } from '../data/model'
+import { slidePolicy, savedSourceKind, LENGTH_LABELS, type AppState, type JobInput } from '../data/model'
 import { ProviderOptions, defaultGeneration, type GenerationOptions } from './providers'
 import { CategoryOptions } from './organization'
 import { Button } from './ui/button'
 import { PageHeading } from './ui/page-heading'
 import { trackUpload, type UploadNotice } from './upload-popup'
-import { TranscriptionNotice } from './transcription-notice'
-import { videoFileError } from '../lib/video-file'
+import { MaterialPicker } from './material-picker'
+import { materialErrors, materialMetadata, sourceFile, sourceTitle, type Materials } from '../lib/source-file'
 
-type Draft = { automaticTitle?: string; category?: string; wordGoal?: string; slideLimit?: number | null; courseId: string; title: string; file?: { name: string; size: number }; pdfName?: string; preset: 'lecture' | 'seminar'; length: JobInput['length']; instructions: string; language: 'ru' | 'en' | 'auto' } & GenerationOptions
+type Draft = {
+  materials: Materials; automaticTitle?: string; category?: string; wordGoal?: string; slideLimit?: number | null
+  courseId: string; title: string; preset: 'lecture' | 'seminar'; length: JobInput['length']; instructions: string; language: 'ru' | 'en' | 'auto'
+} & GenerationOptions
+
+function serializeDraft(draft: Draft) {
+  return JSON.stringify({ ...draft, materials: materialMetadata(draft.materials) })
+}
+
+function restoreDraft(key: string): Partial<Draft> {
+  try {
+    const { file, pdfName, ...saved } = JSON.parse(localStorage.getItem(key) || '{}')
+    // Upgrade an older video draft without mistaking names for actual attachments.
+    saved.materials = saved.materials ? materialMetadata(saved.materials) : { kind: 'video', missingSource: file?.name, missingPdf: pdfName }
+    return saved
+  } catch { return {} }
+}
 
 type UploadResult = { reused: boolean } | { errors: Record<string, string> }
-export type GenerationDraft = { video?: File; pdf?: File; settings?: Draft; reuse?: { jobId: string; settings: Draft }; upload?: Promise<UploadResult>; errors?: Record<string, string> }
+export type GenerationDraft = { settings?: Draft; reuse?: { jobId: string; settings: Draft }; upload?: Promise<UploadResult>; errors?: Record<string, string> }
 
 export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, uploading }: {
   state: AppState; uploading: boolean; createCourse: () => void; draftRef: RefObject<GenerationDraft>; notifyUpload: (notice: UploadNotice) => void
@@ -24,32 +40,22 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
   const writableCourses = useMemo(() => state.courses.filter(course => course.role !== 'viewer'), [state.courses])
   const [params, setParams] = useSearchParams()
   const fromJob = params.get('fromJob')
-  const sourceJob = state.jobs.find(job => job.id === fromJob && job.transcriptAssetId && writableCourses.some(course => course.id === job.courseId))
+  const sourceJob = state.jobs.find(job => job.id === fromJob && savedSourceKind(job) && writableCourses.some(course => course.id === job.courseId))
   const location = useLocation()
   const session = useSession()
   const draftKey = `lecturevault.generation-draft.${session.user?.id}`
   const [draft, setDraft] = useState<Draft>(() => {
-    let saved: Partial<Draft> = {}
-    if (draftRef.current.settings) saved = draftRef.current.settings
-    else {
-      try { saved = JSON.parse(localStorage.getItem(draftKey) || '{}') ?? {} } catch { /* use empty draft */ }
-    }
-    const { video, pdf } = draftRef.current
-    if (video) saved = { ...saved, file: { name: video.name, size: video.size } }
-    if (pdf) saved = { ...saved, pdfName: pdf.name }
+    let saved = draftRef.current.settings ?? restoreDraft(draftKey)
     if (sourceJob) saved = { ...defaultGeneration, courseId: sourceJob.courseId, category: sourceJob.category, title: sourceJob.title,
       preset: sourceJob.preset, length: sourceJob.length, instructions: sourceJob.instructions, language: sourceJob.language,
       slideLimit: sourceJob.slideLimit, wordGoal: sourceJob.targetWords?.toString(), provider: sourceJob.provider ?? defaultGeneration.provider,
       model: sourceJob.model ?? '', effort: sourceJob.effort ?? defaultGeneration.effort }
     if (sourceJob && draftRef.current.reuse?.jobId === sourceJob.id) saved = draftRef.current.reuse.settings
-    return { title: '', preset: 'lecture', length: 'medium', instructions: '', language: 'ru', ...defaultGeneration, ...saved, courseId: params.get('course') ?? saved.courseId ?? writableCourses[0]?.id ?? '',
+    return { materials: { kind: 'video' }, title: '', preset: 'lecture', length: 'medium', instructions: '', language: 'ru', ...defaultGeneration, ...saved, courseId: params.get('course') ?? saved.courseId ?? writableCourses[0]?.id ?? '',
       category: params.has('course') ? params.get('folder') || '' : saved.category }
   })
   const [errors, setErrors] = useState<Record<string, string>>(fromJob ? {} : draftRef.current.errors ?? {})
-  const [dragging, setDragging] = useState(false)
-  const [pdfDragging, setPdfDragging] = useState(false)
-  const fileInput = useRef<HTMLInputElement>(null)
-  const pdfInput = useRef<HTMLInputElement>(null)
+  const [loadingExample, setLoadingExample] = useState(false)
   const [upload, setUpload] = useState(draftRef.current.upload)
   const [canGenerate, setCanGenerate] = useState(false)
   const [providerVersion, refreshProviders] = useState(0)
@@ -64,9 +70,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
         if (!result.errors.provider) return
       }
       else if (!result.reused) {
-        if (fileInput.current) fileInput.current.value = ''
-        if (pdfInput.current) pdfInput.current.value = ''
-        setDraft(previous => ({ ...previous, file: undefined, pdfName: undefined, title: '', instructions: '',
+        setDraft(previous => ({ ...previous, materials: { kind: previous.materials.kind }, automaticTitle: undefined, title: '', instructions: '',
           ...defaultGeneration, apiBase: undefined, sharedTarget: undefined, priorityAtSelection: undefined }))
       }
       refreshProviders(version => version + 1)
@@ -75,10 +79,10 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
   }, [upload])
   useEffect(() => { if (!fromJob && !draftRef.current.upload) draftRef.current.errors = errors }, [errors, draftRef, fromJob])
   const [settingsUnavailable, setSettingsUnavailable] = useState(false)
-  const { video: attachedVideo, pdf: attachedPdf } = draftRef.current
-  const missingVideo = !sourceJob && draft.file && !attachedVideo
-  const missingPdf = !sourceJob && draft.pdfName && !attachedPdf
-  const blocked = !sourceJob && state.transcriptionAllowed === false
+  const { materials } = draft
+  const recording = !sourceJob && (materials.kind === 'video' || materials.kind === 'audio')
+  const blocked = recording && state.transcriptionAllowed === false
+  const busy = !!upload || loadingExample
   useEffect(() => {
     if (draftRef.current.upload) return
     if (fromJob) {
@@ -86,7 +90,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
       return
     }
     draftRef.current.settings = draft
-    try { if (!session.user || erasedUser(session.user.id)) return; localStorage.setItem(draftKey, JSON.stringify(draft)); setSettingsUnavailable(false) }
+    try { if (!session.user || erasedUser(session.user.id)) return; localStorage.setItem(draftKey, serializeDraft(draft)); setSettingsUnavailable(false) }
     catch { setSettingsUnavailable(true) }
   }, [draft, draftKey, draftRef, fromJob])
   useEffect(() => {
@@ -100,67 +104,52 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
   const destination = writableCourses.find(course => course.id === draft.courseId)
   const validDestination = !!destination && (!draft.category || destination.folders?.includes(draft.category))
   const change = <K extends keyof Draft>(key: K, value: Draft[K]) => { setDraft(previous => ({ ...previous, [key]: value, ...(key === 'title' ? {automaticTitle: undefined} : {}) })); setErrors(previous => ({ ...previous, [key]: '' })) }
-  function chooseFile(file?: File) {
-    if (!file || draftRef.current.upload) return
-    const error = videoFileError(file)
-    if (error) { setErrors(previous => ({ ...previous, source: error })); return }
-    draftRef.current.video = file
-    const automaticTitle = file.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ').slice(0,120).replace(/[\uD800-\uDBFF]$/, '')
-    setDraft(previous => ({ ...previous, file: { name: file.name, size: file.size },
+  function changeMaterials(next: Materials) {
+    if (draftRef.current.upload) return
+    const automaticTitle = sourceTitle(next)
+    setDraft(previous => ({ ...previous, materials: next,
       ...(!previous.title || previous.title === previous.automaticTitle ? { title: automaticTitle, automaticTitle } : {}) }))
-    setErrors(previous => ({ ...previous, source: '', storage: '' }))
-  }
-  function removeVideo() {
-    draftRef.current.video = undefined
-    if (fileInput.current) fileInput.current.value = ''
-    setDraft(previous => ({ ...previous, file: undefined }))
-    setErrors(previous => ({ ...previous, source: '', storage: '' }))
-  }
-  function choosePdf(file?: File) {
-    if (!file || draftRef.current.upload || draftRef.current.pdf) return
-    if (!/\.pdf$/i.test(file.name) || !file.size || file.size > 50 * 1024 * 1024) { setErrors(previous => ({ ...previous, pdf: 'Выберите непустую PDF-презентацию размером до 50 МБ.' })); return }
-    draftRef.current.pdf = file
-    setDraft(previous => ({ ...previous, pdfName: file.name }))
-    setErrors(previous => ({ ...previous, pdf: '' }))
-  }
-  function removePdf() {
-    draftRef.current.pdf = undefined
-    if (pdfInput.current) pdfInput.current.value = ''
-    setDraft(previous => ({ ...previous, pdfName: undefined }))
-    setErrors(previous => ({ ...previous, pdf: '' }))
+    setErrors(previous => ({ ...previous, source: '', storage: '', pdf: '', title: '' }))
   }
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (draftRef.current.upload || blocked || uploading) return
-    const next: Record<string, string> = {}
+    if (draftRef.current.upload || busy || blocked || uploading) return
+    const next: Record<string, string> = sourceJob ? {} : materialErrors(materials)
     if (!validDestination) next.courseId = 'Выберите категорию для конспекта.'
     if (draft.wordGoal && (!/^\d+$/.test(draft.wordGoal) || +draft.wordGoal < 100 || +draft.wordGoal > 5000)) next.wordGoal = 'Введите от 100 до 5000 слов.'
-    if (errors.pdf) next.pdf = errors.pdf
+    if (errors.pdf && !sourceJob) next.pdf = errors.pdf
     if (!canGenerate) next.provider = 'Выберите подключённого провайдера и модель.'
     if (!draft.title.trim()) next.title = 'Введите название конспекта.'
     else if (draft.title.trim().length > 120) next.title = 'Сократите название до 120 символов.'
-    const { video, pdf } = sourceJob ? {} : draftRef.current
-    if (!sourceJob && !video) next.source = draft.file ? 'Видеофайл недоступен после перезагрузки.' : errors.source || 'Выберите видеофайл для загрузки.'
-    if (!sourceJob && draft.pdfName && !pdf) next.pdf = 'Файл презентации недоступен после перезагрузки.'
     setErrors(next)
     if (Object.keys(next).length) {
-      const fields: Record<string, string> = { title: '#note-title', courseId: '#note-course', source: '.dropzone, .selected-file button', pdf: '.attach-button, .pdf-chip button', wordGoal: '#note-word-goal', provider: '#generation-provider' }
+      const fields: Record<string, string> = { title: '#note-title', courseId: '#note-course', source: '#source-text, .dropzone, .selected-file button', pdf: '.pdf-drop button', wordGoal: '#note-word-goal', provider: '#generation-provider' }
       const first = Object.keys(fields).find(field => next[field])
       if (first) document.querySelector<HTMLElement>(fields[first])?.focus()
       return
     }
-    if (!sourceJob && !video) return
-    const name = video?.name ?? draft.title.trim()
+    const source = sourceJob ? undefined : sourceFile(materials)
+    const pdf = sourceJob ? undefined : materials.pdf
+    const main = source ?? pdf
+    const name = main?.name ?? draft.title.trim()
     const formUrl = location.pathname + location.search
-    const progress = video ? trackUpload(name, notifyUpload) : undefined
-    if (!video) notifyUpload({ name, status: 'submitting', uploaded: false })
-    const request = library.createJob({ courseId: draft.courseId, category: draft.category, title: draft.title.trim(), sourceType: 'file', sourceName: video?.name ?? sourceJob?.sourceName ?? '', sourceSize: video?.size, pdfName: pdf?.name ?? sourceJob?.pdfName, reuseJobId: sourceJob?.id, preset: draft.preset, length: draft.length, instructions: draft.instructions.trim(), targetWords: draft.wordGoal ? Number(draft.wordGoal) : undefined, slideLimit: draft.slideLimit ?? null, timestamps: false, mode: 'real', language: draft.language, provider: draft.provider, apiBase: draft.apiBase, sharedTarget: draft.sharedTarget, model: draft.model, effort: draft.effort }, state.transcriptionTarget ?? 'local', video, pdf, progress).then(id => {
+    const progress = main ? trackUpload(name, notifyUpload) : undefined
+    if (!main) notifyUpload({ name, status: 'submitting', uploaded: false })
+    const request = library.createJob({
+      courseId: draft.courseId, category: draft.category, title: draft.title.trim(), sourceType: 'file',
+      sourceKind: sourceJob ? savedSourceKind(sourceJob) : materials.kind, sourceName: main?.name ?? sourceJob?.sourceName ?? '',
+      sourceSize: main?.size, pdfName: pdf?.name ?? sourceJob?.pdfName, reuseJobId: sourceJob?.id,
+      preset: draft.preset, length: draft.length, instructions: draft.instructions.trim(),
+      targetWords: draft.wordGoal ? Number(draft.wordGoal) : undefined, slideLimit: draft.slideLimit ?? null,
+      timestamps: false, mode: 'real', language: recording ? draft.language : undefined, provider: draft.provider,
+      apiBase: draft.apiBase, sharedTarget: draft.sharedTarget, model: draft.model, effort: draft.effort,
+    }, state.transcriptionTarget ?? 'local', source, pdf, progress).then(id => {
       if (sourceJob) {
         draftRef.current.upload = undefined
         draftRef.current.reuse = undefined
       }
       else draftRef.current = {}
-      try { if (localStorage.getItem(draftKey) === JSON.stringify(draft)) localStorage.removeItem(draftKey) } catch { /* upload is already persisted */ }
+      try { if (!sourceJob && localStorage.getItem(draftKey) === serializeDraft(draft)) localStorage.removeItem(draftKey) } catch { /* upload is already persisted */ }
       notifyUpload({ name, status: 'queued', jobId: id })
       return { reused: !!sourceJob }
     }, (error: Error) => {
@@ -176,13 +165,13 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
     draftRef.current.upload = request
     setUpload(request)
   }
-  if (fromJob && !sourceJob) return <><PageHeading title="Расшифровка недоступна" /><Button asChild><Link to="/new">Загрузить видео</Link></Button></>
+  if (fromJob && !sourceJob) return <><PageHeading title="Материалы недоступны" /><Button asChild><Link to="/new">Добавить материалы</Link></Button></>
   if (!writableCourses.length) return <><PageHeading title="Новый конспект" description="Сначала создайте категорию." /><Button onClick={createCourse}>Создать категорию</Button></>
   return <>
     <PageHeading title="Новый конспект" />
     {settingsUnavailable && <p role="alert" className="field-error">Настройки формы доступны только до перезагрузки этой вкладки.</p>}
-    <form className="note-form" onSubmit={submit} noValidate aria-busy={!!upload}>
-      <fieldset className="generation-fields" disabled={!!upload}>
+    <form className="note-form" onSubmit={submit} noValidate aria-busy={busy}>
+      <fieldset className="generation-fields" disabled={busy}>
       <div className="generation-basics">
         <div className="field-group"><label className="field-label" htmlFor="note-title">Название</label><input id="note-title" maxLength={120} placeholder="Лекция 1. Введение" value={draft.title} onChange={event => change('title', event.target.value)} aria-invalid={!!errors.title} aria-describedby={errors.title ? 'note-title-error' : undefined} />{errors.title && <p id="note-title-error" className="field-error" role="alert">{errors.title}</p>}</div>
         <div className="field-group"><div className="field-label-row"><label className="field-label" htmlFor="note-course">Сохранить в категорию</label>{!sourceJob && <button type="button" className="inline-action" onClick={createCourse}>Создать категорию</button>}</div><div className="course-select"><Folder size={16} /><select id="note-course" value={validDestination ? draft.courseId + (draft.category ? '/' + draft.category : '') : ''} aria-invalid={!!errors.courseId} aria-describedby={errors.courseId ? 'note-course-error' : undefined} onChange={event => {
@@ -193,48 +182,29 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
       {!validDestination && <p role="alert" className="field-error">Прежняя категория недоступна. Выберите новое место, чтобы продолжить.</p>}
       {destination?.workspace === 'shared' && <p className="field-hint">Участники общей категории получат доступ к конспекту и его материалам.</p>}
       <div className="generation-layout">
-        <section className="form-section"><div className="form-section-title"><h2>Источник</h2></div>
-          {sourceJob ? <div className="selected-file"><FileText size={22}/><span><strong>{sourceJob.title}</strong><small>Готовая расшифровка{sourceJob.pdfName ? ' · ' + sourceJob.pdfName : ''}</small></span></div> : <>
-          {blocked && <TranscriptionNotice />}
-          {missingVideo && <p id="missing-video" className="field-hint">Видео «{draft.file?.name}» нужно выбрать заново после перезагрузки.</p>}
-          <input hidden type="file" aria-label="Видеофайл" id="video-file" aria-describedby={errors.source ? 'source-error' : undefined} ref={fileInput} accept=".mp4,.mkv,.mov,.webm" onChange={event => chooseFile(event.target.files?.[0])} />
-          {attachedVideo ? <div className="selected-file"><FileText size={22} /><span><strong title={attachedVideo.name}>{attachedVideo.name}</strong><small>{attachedVideo.size < 1024 * 1024 ? `${Math.max(1, Math.ceil(attachedVideo.size / 1024))} КБ` : `${(attachedVideo.size / 1024 / 1024).toFixed(1)} МБ`}</small></span><button type="button" className="icon-action" aria-label="Убрать видео" aria-describedby={errors.source ? 'source-error' : undefined} onClick={removeVideo}><X size={16} /></button></div>
-            : <button type="button" className={`dropzone ${dragging ? 'dragging' : ''}`} aria-invalid={!!errors.source} aria-describedby={errors.source ? 'source-error' : missingVideo ? 'missing-video' : undefined} onClick={() => fileInput.current?.click()} onDragOver={event => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const files = Array.from(event.dataTransfer.files)
-              const pdfs = files.filter(file => /\.pdf$/i.test(file.name))
-              const videos = files.filter(file => !pdfs.includes(file))
-              if (videos.length > 1 || pdfs.length + Number(!!attachedPdf) > 1) {
-                setErrors(previous => ({ ...previous, source: 'Выберите одно видео и не больше одной презентации.' }))
-                return
-              }
-              if (videos[0]) chooseFile(videos[0])
-              if (pdfs[0]) choosePdf(pdfs[0]) }}><span className="upload-icon"><Upload size={22} strokeWidth={1.5} /></span><strong>Выберите видео или перетащите сюда</strong><small>MP4, MKV, MOV, WebM · до 512 МБ · до 3 часов</small></button>}
+        <section className="form-section">
+          {sourceJob ? <><div className="form-section-title"><h2>Источник</h2></div>
+            <div className="selected-file"><FileText size={22}/><span><strong>{sourceJob.title}</strong>
+              <small>{[sourceJob.transcriptAssetId && (sourceJob.sourceKind === 'text' ? 'Исходный текст' : 'Готовая расшифровка'), sourceJob.pdfName].filter(Boolean).join(' · ')}</small>
+            </span></div></> : <MaterialPicker value={materials} blocked={blocked} busy={busy} errors={errors} onChange={changeMaterials}
+              onError={error => setErrors(previous => ({ ...previous, ...error }))} onLoading={setLoadingExample}/>}
           {errors.source && <p id="source-error" className="field-error" role="alert">{errors.source}
             {errors.storage && writableCourses.some(course => course.id === draft.courseId && course.role === 'owner') && <> <Link to={'/settings?course=' + draft.courseId + '#storage'} state={{ fromGeneration: true }}>Открыть хранилище</Link></>}
           </p>}
-          {missingPdf && <p id="missing-pdf" className="field-hint">Презентацию «{draft.pdfName}» нужно выбрать заново после перезагрузки. <button type="button" className="inline-action" onClick={removePdf}>Продолжить без PDF</button></p>}
-          <input hidden type="file" ref={pdfInput} accept=".pdf" aria-label="PDF-презентация" aria-invalid={!!errors.pdf} aria-describedby={errors.pdf ? 'pdf-error' : undefined} onChange={event => choosePdf(event.target.files?.[0])} />
-          <div className={`pdf-drop ${pdfDragging && !attachedPdf ? 'dragging' : ''}`} onDragOver={event => {
-            event.preventDefault()
-            if (attachedPdf) event.dataTransfer.dropEffect = 'none'
-            else setPdfDragging(true)
-          }} onDragLeave={() => setPdfDragging(false)} onDrop={event => { event.preventDefault(); setPdfDragging(false); choosePdf(event.dataTransfer.files[0]) }}>
-          {attachedPdf ? <div className="pdf-chip"><Paperclip size={15} /><span title={attachedPdf.name}>{attachedPdf.name}</span><button type="button" className="icon-action" aria-label="Убрать PDF" onClick={removePdf}><X size={14} /></button></div>
-            : <button type="button" className="attach-button" aria-describedby={errors.pdf ? 'pdf-error' : missingPdf ? 'missing-pdf' : undefined} onClick={() => pdfInput.current?.click()}><Paperclip size={15} />Добавить презентацию<span>Перетащите PDF · до 50 МБ</span></button>}</div>
-          </>}
-          {sourceJob && errors.source && <p className="field-error" role="alert">{errors.source}</p>}
-          {(sourceJob ? sourceJob.pdfName : attachedPdf) && <label className="slide-limit">Иллюстрации в тексте<select value={draft.slideLimit ?? 'unlimited'} onChange={e => change('slideLimit', e.target.value === 'unlimited' ? null : Number(e.target.value))}>
+          {sourceJob && errors.pdf && <p className="field-error" role="alert">{errors.pdf}</p>}
+          {(sourceJob ? sourceJob.pdfName : materials.pdf) && <label className="slide-limit">Иллюстрации в тексте<select value={draft.slideLimit ?? 'unlimited'} onChange={e => change('slideLimit', e.target.value === 'unlimited' ? null : Number(e.target.value))}>
             <option value="unlimited">{slidePolicy(null)}</option>
             {[0, 5, 10].map(n => <option key={n} value={n}>{slidePolicy(n)}</option>)}
             {draft.slideLimit != null && ![0, 5, 10].includes(draft.slideLimit) &&
               <option value={draft.slideLimit}>{slidePolicy(draft.slideLimit)}</option>}
           </select></label>}
-          {errors.pdf && <div><p id="pdf-error" className="field-error" role="alert">{errors.pdf}</p>{!draft.pdfName && <button type="button" className="inline-action" onClick={() => { if (pdfInput.current) pdfInput.current.value = ''; setErrors(previous => ({ ...previous, pdf: '' })) }}>Продолжить без PDF</button>}</div>}
+          {(sourceJob?.pdfName || materials.pdf) && !materials.example && <p className="field-hint">Для сканов и схем выберите модель с поддержкой изображений.</p>}
         </section>
         <section className="form-section"><div className="form-section-title"><h2>Конспект</h2></div>
           <fieldset className="preset-field"><legend className="field-label">Формат материала</legend><div className="length-options preset-options">{(['lecture', 'seminar'] as const).map(preset => <button type="button" key={preset} aria-pressed={draft.preset === preset} onClick={() => change('preset', preset)}>{preset === 'lecture' ? 'Лекция' : 'Семинар'}</button>)}</div></fieldset>
           <fieldset><legend className="field-label">Объём</legend><div className="length-options">{(['short', 'medium', 'detailed'] as const).map(length => <button key={length} type="button" aria-pressed={!draft.wordGoal && draft.length === length} onClick={() => { change('wordGoal', ''); change('length', length) }}>{LENGTH_LABELS[length]}</button>)}</div></fieldset>
           <label className="word-limit"><span>Ориентир в словах <small>необязательно</small></span><input id="note-word-goal" type="number" min={100} max={5000} placeholder="По выбранному объёму" value={draft.wordGoal ?? ''} onChange={e => change('wordGoal', e.target.value)} aria-invalid={!!errors.wordGoal} aria-describedby={errors.wordGoal ? 'word-goal-error' : undefined} /></label>{errors.wordGoal && <p id="word-goal-error" className="field-error" role="alert">{errors.wordGoal}</p>}
-          {!sourceJob && <div className="field-group"><label className="field-label" htmlFor="transcript-language">Язык речи</label><select id="transcript-language" value={draft.language} onChange={event => change('language', event.target.value as Draft['language'])}><option value="ru">Русский</option><option value="en">English</option><option value="auto">Определить автоматически</option></select></div>}
+          {recording && <div className="field-group"><label className="field-label" htmlFor="transcript-language">Язык речи</label><select id="transcript-language" value={draft.language} onChange={event => change('language', event.target.value as Draft['language'])}><option value="ru">Русский</option><option value="en">English</option><option value="auto">Определить автоматически</option></select></div>}
         </section>
       </div>
       <div className="generation-layout generation-output">

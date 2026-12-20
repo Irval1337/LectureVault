@@ -277,7 +277,7 @@ test('remote speech access is visible before upload and retry sends the video to
   ] } }))
   await page.goto('/new?course=' + courseId)
   await expect(page.getByText('Ключ сервиса предоставляет', { exact: false })).toHaveCount(0)
-  await expect(page.getByText('Распознавание видео отключено для вашего аккаунта.', { exact: false })).toBeVisible()
+  await expect(page.getByText('Распознавание видео и аудио отключено для вашего аккаунта.', { exact: false })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Создать конспект', exact: true })).toBeDisabled()
   allowed = true
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
@@ -301,7 +301,7 @@ test('remote speech access is visible before upload and retry sends the video to
   allowed = false
   await page.goto('/queue?job=' + job.id)
   const retry = page.getByRole('button', { name: 'Загрузить заново' })
-  await expect(page.locator('.job-retry')).toContainText('Распознавание видео отключено')
+  await expect(page.locator('.job-retry')).toContainText('Распознавание видео и аудио отключено')
   await expect(retry).toHaveCount(0)
   allowed = true
   transcriptionProvider = 'openai'

@@ -28,7 +28,7 @@ import { initializeTheme, ThemeButton } from './components/theme'
 import { Invitation } from './components/invitation'
 import { Presentation } from './components/presentation'
 import { SettingsPage } from './components/settings'
-import { slidePolicy, reuseMaterialsUrl, PROVIDER_NAMES, isActive, isQueued, LENGTH_LABELS, STAGES, STATUS_LABELS, type AppState, type Course, type Job, type Note } from './data/model'
+import { slidePolicy, reuseMaterialsUrl, PROVIDER_NAMES, isActive, isQueued, isRecording, jobSteps, savedSourceKind, sourceLabel, textLabel, LENGTH_LABELS, STATUS_LABELS, type AppState, type Course, type Job, type Note } from './data/model'
 import { formatDate, plural } from './lib/utils'
 import { QuartzArticle, QuartzToc } from './components/reader'
 
@@ -557,7 +557,7 @@ function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppS
         const root = courseById.get(job.courseId)
         const canWrite = !!root && root.role !== 'viewer'
         const failed = job.status === 'failed'
-        const canReuse = canWrite && job.transcriptAssetId && !isActive(job) && !isQueued(job)
+        const canReuse = canWrite && savedSourceKind(job) && !isActive(job) && !isQueued(job)
         const blockingCliJob = job.status === 'waiting_generation' && state.jobs.find(other =>
           other.id !== job.id && other.createdBy === job.createdBy && other.mode === 'real'
           && (other.status === 'preparing' || other.status === 'generating')
@@ -565,8 +565,8 @@ function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppS
         return <Fragment key={job.id}><div className={`job-item ${expanded ? 'selected' : ''}`}>
           <div className="job-content">
             <button className="job-title" aria-expanded={expanded} aria-controls={'stages-' + job.id} onClick={toggle}><ChevronRight size={15}/>{job.title}</button>
-            <p className="job-meta"><span>{[root?.title, job.category?.split('/').join(' › '), job.mode === 'real' ? [PROVIDER_NAMES[job.provider ?? 'codex'],job.model].filter(Boolean).join(' · ') : 'Демо'].filter(Boolean).join(' · ')}</span>
-              {failed && job.transcriptAssetId && <a href={'/api/assets/' + job.transcriptAssetId} download><Download size={13}/>Расшифровка</a>}
+            <p className="job-meta"><span>{[root?.title, job.category?.split('/').join(' › '), job.sourceKind && sourceLabel(job), job.mode === 'real' ? [PROVIDER_NAMES[job.provider ?? 'codex'],job.model].filter(Boolean).join(' · ') : 'Демо'].filter(Boolean).join(' · ')}</span>
+              {failed && job.transcriptAssetId && <a href={'/api/assets/' + job.transcriptAssetId} download><Download size={13}/>{textLabel(job)}</a>}
               {failed && job.errorCode === 'NOTE_QUOTA_RESULT' && canReuse && <Link to={reuseMaterialsUrl(job)}><Plus size={13}/>Новый конспект</Link>}
             </p>
             {failed
@@ -579,7 +579,7 @@ function QueuePage({ state, startNew, ...uploads }: RetryUploads & { state: AppS
             {ownsJob && canWrite && (isQueued(job) || (job.status === 'transcribing' && job.recognition && !job.transcriptAssetId)) &&
               <Button size="sm" variant="ghost" onClick={() => void library.cancel(job.id).catch(library.reportError)}>Отменить</Button>}
             {canReuse && <Button asChild size="sm" variant="outline"><Link to={reuseMaterialsUrl(job)}><Plus size={14} />Новый конспект</Link></Button>}
-            {job.transcriptAssetId && <Button asChild size="sm" variant="outline"><a href={'/api/assets/' + job.transcriptAssetId} download><Download size={14}/>Расшифровка</a></Button>}
+            {job.transcriptAssetId && <Button asChild size="sm" variant="outline"><a href={'/api/assets/' + job.transcriptAssetId} download><Download size={14}/>{textLabel(job)}</a></Button>}
           </div>}
           </div>
           <div className="inline-job-steps" id={'stages-' + job.id} hidden={!expanded}>{expanded && <JobSteps job={job}/>}</div>
@@ -620,7 +620,7 @@ function ReaderPage({ note, state, entries, onOutline, basePath = '' }: { note: 
   const [mobileToc, setMobileToc] = useState(false)
   useEffect(() => { setMobileToc(false) }, [note.id])
   const job = state.jobs.find(j => j.id === note.jobId)
-  return <><div className="reader-heading"><h1>{note.title}</h1><div className="reader-info"><div className="reader-meta"><time title={new Date(note.createdAt).toLocaleString('ru-RU')} dateTime={new Date(note.createdAt).toISOString()}>Создано {formatDate(note.createdAt)}</time>{note.updatedAt && formatDate(note.updatedAt) !== formatDate(note.createdAt) && <time dateTime={new Date(note.updatedAt).toISOString()} title={new Date(note.updatedAt).toLocaleString('ru-RU')}>Изменено {formatDate(note.updatedAt)}</time>}{note.origin !== 'manual' && <span>{note.isMock ? 'Учебный пример' : job?.provider ? `Из видео · ${PROVIDER_NAMES[job.provider]}` : 'Из видео'}</span>}</div></div></div>{!basePath && note.isMock && <p className="reader-demo">Учебный пример. Содержимое источника не анализировалось.</p>}{entries.length > 0 && <div className="mobile-toc"><button aria-expanded={mobileToc} onClick={() => setMobileToc(!mobileToc)}><ListOrdered size={16} />Оглавление<ChevronDown size={15} /></button>{mobileToc && <QuartzToc entries={entries} onNavigate={() => setMobileToc(false)} />}</div>}<QuartzArticle onOutline={onOutline} title={note.title} markdown={note.markdown} />{job?.pdfAssetId && <Presentation key={job.pdfAssetId} asset={job.pdfAssetId} embedded={note.markdown.includes(`/api/assets/${job.pdfAssetId}/slides/`)} name={job.pdfName ?? "Слайды.pdf"} />}{job && <details className="mobile-context mobile-source"><summary>Материалы и параметры</summary><SourceDetails note={note} state={state}/></details>}<Link className="back-link" to={folderLink(note.courseId, note.category)}><ArrowLeft size={15} />К категории</Link></>
+  return <><div className="reader-heading"><h1>{note.title}</h1><div className="reader-info"><div className="reader-meta"><time title={new Date(note.createdAt).toLocaleString('ru-RU')} dateTime={new Date(note.createdAt).toISOString()}>Создано {formatDate(note.createdAt)}</time>{note.updatedAt && formatDate(note.updatedAt) !== formatDate(note.createdAt) && <time dateTime={new Date(note.updatedAt).toISOString()} title={new Date(note.updatedAt).toLocaleString('ru-RU')}>Изменено {formatDate(note.updatedAt)}</time>}{note.origin !== 'manual' && <span>{note.isMock ? 'Учебный пример' : job ? [sourceLabel(job), job.provider && PROVIDER_NAMES[job.provider]].filter(Boolean).join(' · ') : 'Конспект'}</span>}</div></div></div>{!basePath && note.isMock && <p className="reader-demo">Учебный пример. Содержимое источника не анализировалось.</p>}{entries.length > 0 && <div className="mobile-toc"><button aria-expanded={mobileToc} onClick={() => setMobileToc(!mobileToc)}><ListOrdered size={16} />Оглавление<ChevronDown size={15} /></button>{mobileToc && <QuartzToc entries={entries} onNavigate={() => setMobileToc(false)} />}</div>}<QuartzArticle onOutline={onOutline} title={note.title} markdown={note.markdown} />{job?.pdfAssetId && <Presentation key={job.pdfAssetId} asset={job.pdfAssetId} embedded={note.markdown.includes(`/api/assets/${job.pdfAssetId}/slides/`)} name={job.pdfName ?? "Слайды.pdf"} />}{job && <details className="mobile-context mobile-source"><summary>Материалы и параметры</summary><SourceDetails note={note} state={state}/></details>}<Link className="back-link" to={folderLink(note.courseId, note.category)}><ArrowLeft size={15} />К категории</Link></>
 }
 
 function SourceDetails({ note, state }: { note: Note; state: AppState }) {
@@ -629,16 +629,18 @@ function SourceDetails({ note, state }: { note: Note; state: AppState }) {
   const parameters = [
     ['Формат', job.preset === 'lecture' ? 'Лекция' : 'Семинар'],
     ['Объём', job.targetWords ? `До ${job.targetWords} слов` : LENGTH_LABELS[job.length]],
-    ['Язык речи', { ru:'Русский', en:'Английский', auto:'Автоопределение' }[job.language ?? 'ru']],
+    ['Язык речи', isRecording(job) && { ru:'Русский', en:'Английский', auto:'Автоопределение' }[job.language ?? 'ru']],
     ['Провайдер', job.mode === 'mock' ? 'Демо' : PROVIDER_NAMES[job.provider ?? 'codex']],
     ['Модель', job.model], ['Глубина рассуждения', job.effort && (job.effortApplied ?? (job.mode === 'real' && job.provider === 'codex')) && {low:'Низкая',medium:'Средняя',high:'Высокая',xhigh:'Максимальная'}[job.effort]],
     ['Иллюстрации', job.pdfName && slidePolicy(job.slideLimit)], ['Инструкции', job.instructions],
   ]
   return <section className="source-details" aria-label="Материалы и параметры">
-    <h3>Материалы</h3><dl><dt>{job.sourceType === 'file' ? 'Видеофайл' : 'Ссылка'}</dt><dd title={job.sourceName}>{job.sourceAssetId ? <a href={`/api/assets/${job.sourceAssetId}`} download>{job.sourceName}</a> : job.sourceName}</dd>
-    {job.transcriptAssetId && <><dt>Расшифровка</dt><dd><a href={'/api/assets/' + job.transcriptAssetId} download>Скачать TXT</a></dd></>}
+    <h3>Материалы</h3><dl>
+    {isRecording(job) && <><dt>{job.sourceType === 'url' ? 'Ссылка' : job.sourceKind === 'audio' ? 'Аудиофайл' : 'Видеофайл'}</dt>
+      <dd title={job.sourceName}>{job.sourceAssetId && !job.sourceKind ? <a href={`/api/assets/${job.sourceAssetId}`} download>{job.sourceName}</a> : job.sourceName}</dd></>}
+    {job.transcriptAssetId && <><dt>{textLabel(job)}</dt><dd><a href={'/api/assets/' + job.transcriptAssetId} download>{job.sourceKind === 'text' ? job.sourceName : 'Скачать TXT'}</a></dd></>}
     {job.pdfName && <><dt>PDF</dt><dd>{job.pdfAssetId ? <Link to={{ hash: '#presentation' }}>{job.pdfName}</Link> : job.pdfName}</dd></>}</dl>
-    {job.transcriptAssetId && state.courses.some(course => course.id === job.courseId && course.role !== 'viewer') && <Link className="back-link" to={reuseMaterialsUrl(job)}>Новый конспект</Link>}
+    {savedSourceKind(job) && state.courses.some(course => course.id === job.courseId && course.role !== 'viewer') && <Link className="back-link" to={reuseMaterialsUrl(job)}>Новый конспект</Link>}
     <h3>Параметры генерации</h3><dl>{parameters.filter(([,value]) => value).map(([label,value]) => <Fragment key={String(label)}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
     {job.slideTextCondensed ? <p>Для генерации использованы выдержки из презентации.</p> : null}
     {job.slidesPartial && <p>Часть слайдов не удалось прочитать автоматически.</p>}
@@ -675,7 +677,7 @@ function JobSteps({ job }: { job: Job }) {
     return () => window.clearInterval(timer)
   }, [job.status, job.stageStartedAt, retryAt])
   const elapsed = Math.max(0, Math.floor((clock - (job.stageStartedAt ?? clock)) / 1000))
-  const steps = STAGES.filter(step => step.status !== 'preparing' || job.pdfName || job.failedStage === 'preparing')
+  const steps = jobSteps(job)
   const current = steps.findIndex(step => step.status === (job.status === 'failed' ? job.failedStage : job.status))
   return <section className="job-steps context-block" aria-label="Ход задания">
     <h2 className="sr-only">Этапы задания «{job.title}»</h2>
@@ -686,7 +688,7 @@ function JobSteps({ job }: { job: Job }) {
       const failed = !done && job.status === 'failed' && index === current
       return <li key={step.status} aria-current={active ? 'step' : undefined} className={done ? 'step-done' : active ? 'step-active' : failed ? 'step-failed' : ''}>
         <span className="step-icon">{done ? <Check size={13} /> : active ? <LoaderCircle className="spin" size={15}/> : failed ? <X size={13}/> : <Circle size={7}/>}</span>
-        <div>{failed && <span className="sr-only">Сбой на этапе </span>}{step.status === 'preparing' && job.pdfName ? 'Чтение презентации' : step.label}
+        <div>{failed && <span className="sr-only">Сбой на этапе </span>}{step.label}
           {step.status === 'transcribing' && job.transcriptReused && <small>Из сохранённой расшифровки</small>}
           {step.status === 'preparing' && job.slidesReused && <small>Из кэша</small>}
           {step.status === 'preparing' && job.slidesPartial && <small>Часть слайдов не удалось прочитать</small>}

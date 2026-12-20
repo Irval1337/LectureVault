@@ -165,6 +165,12 @@ svg { flex-shrink: 0; }
 .form-section { min-width: 0; }
 .form-section-title { display: flex; gap: 8px; align-items: center; padding-bottom: 11px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
 .form-section-title h2 { font-size: 13px; color: var(--text-primary); font-weight: 550; }
+.source-heading { justify-content: space-between; flex-wrap: wrap; }
+.source-options { margin-bottom: 12px; }
+.source-text textarea { display: block; min-height: 110px; resize: vertical; }
+.note-form .field-hint, .selected-file small { overflow-wrap: anywhere; }
+.pdf-drop:has(.dropzone) { border: 0; }
+.pdf-drop.dragging .dropzone { border-color: var(--accent); }
 .dropzone { width: 100%; border: 1px dashed var(--border-strong); background: var(--surface-navigation); border-radius: var(--radius-control); padding: 25px 14px; text-align: center; display: flex; flex-direction: column; align-items: center; color: var(--text-muted); }
 .dropzone:hover, .dropzone.dragging { border-color: var(--accent); background: var(--surface-raised); }
 .upload-icon { color: var(--accent); display: grid; place-items: center; margin-bottom: 12px; }

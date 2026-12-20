@@ -8,6 +8,13 @@ from threading import Barrier, BrokenBarrierError
 concurrent_requests = Barrier(2)
 SPEECH_TEXT = 'Тестовая расшифровка получена через аудио API.'
 speech_requests = []
+SOURCE_CASES = {
+    'Хеш-таблицы и разрешение коллизий': ('только PDF', True),
+    'Структура каталога': ('текст пользователя', False),
+    'Метод цепочек': ('текст пользователя', True),
+    'Словари': ('аудиозаписи', False),
+    'Открытая адресация': ('аудиозаписи', True),
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -50,6 +57,16 @@ class Handler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers['content-length'])))
         source = json.loads(payload['messages'][1]['content'])
         instructions = payload['messages'][0]['content']
+        if payload['model'] == 'local-study:v2' and source['title'] in SOURCE_CASES:
+            expected, with_pdf = SOURCE_CASES[source['title']]
+            if (expected not in instructions or bool(source['transcript']) != (expected != 'только PDF')
+                    or bool(source['slides']) != with_pdf or (with_pdf and 'линейном пробировании' not in source['slides'])
+                    or (expected == 'текст пользователя' and 'номер книги' not in source['transcript'])):
+                return self.send_error(400)
+            output = '## Поиск по ключу\n\nВ каталоге ключом служит номер книги.'
+            if with_pdf:
+                output += '\n\n## Коллизии\n\nПри линейном пробировании проверяют соседние ячейки по кругу.\n\n[[slide:3]]'
+            return self.send({'choices': [{'message': {'content': output}, 'finish_reason': 'stop'}]})
         if 'до 750 слов' not in instructions or (source['slides'] and 'не более 5' not in instructions):
             return self.send_error(400)
         if payload['model'] == 'local-free:v1':

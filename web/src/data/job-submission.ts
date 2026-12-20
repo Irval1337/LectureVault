@@ -4,9 +4,9 @@ type Submission = { signature: string; id: string }
 const pending = new Map<string, Submission>()
 const slot = (userId: string) => 'lecturevault.job-submission.' + userId
 
-export function jobSubmissionId(userId: string, input: JobInput, video?: File, pdf?: File) {
+export function jobSubmissionId(userId: string, input: JobInput, source?: File, pdf?: File) {
   const fileIdentity = (file?: File) => file ? [file.name, file.size, file.lastModified] : null
-  const signature = JSON.stringify([input, fileIdentity(video), fileIdentity(pdf)])
+  const signature = JSON.stringify([input, fileIdentity(source), fileIdentity(pdf)])
   const key = slot(userId)
   let saved = pending.get(key)
   try { saved ??= JSON.parse(sessionStorage.getItem(key) || 'null') } catch { /* use this tab's memory */ }

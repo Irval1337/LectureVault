@@ -62,7 +62,7 @@ test('video/PDF form keeps input, rejects disconnected generation before upload;
   await expect(page.getByLabel('Название', { exact: true })).toHaveValue('Конспект лекции')
   await expect(page.getByLabel('Инструкции к конспекту', { exact: false })).toHaveValue('Сохранить формулы и термины.')
   await expect(selectedVideo).toHaveCount(0)
-  await expect(page.locator('#missing-video')).toContainText(video.name)
+  await expect(page.locator('#missing-source')).toContainText(video.name)
   await expect(page.locator('#missing-pdf')).toContainText('нужно выбрать заново')
   await capture(page, 'video-attachment-restored')
   await page.getByRole('button', { name: 'Создать конспект', exact: true }).click()

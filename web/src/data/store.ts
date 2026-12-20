@@ -277,10 +277,10 @@ export const library = {
   restoreNote(id: string, version: number, revision: number) {
     return changeNote(`/notes/${id}/revisions/${version}/restore`, 'POST', { revision })
   },
-  async createJob(input: JobInput, transcriptionTarget: string, video?: File, pdf?: File, progress?: (percent: number) => void) {
+  async createJob(input: JobInput, transcriptionTarget: string, source?: File, pdf?: File, progress?: (percent: number) => void) {
     const owner = session.user?.id
     if (!owner) throw new Error('Войдите снова, чтобы создать задание.')
-    const submissionId = jobSubmissionId(owner, input, video, pdf)
+    const submissionId = jobSubmissionId(owner, input, source, pdf)
     const query = new URLSearchParams({ key: submissionId })
     if (input.provider === 'shared') {
       query.set('provider', 'shared')
@@ -289,14 +289,14 @@ export const library = {
     await api('/courses/' + input.courseId + '/generation-capacity?' + query)
     if (owner !== session.user?.id) throw new Error('Войдите снова перед загрузкой.')
     const body = new FormData(); body.set('metadata', JSON.stringify(input))
-    if (video) body.set('video', video)
+    if (source) body.set(input.sourceKind ?? 'video', source)
     if (pdf) body.set('pdf', pdf)
     const headers = { 'X-LectureVault-STT': transcriptionTarget, 'Idempotency-Key': submissionId }
     const result = progress ? await uploadJob<{ id: string }>('/jobs', body, headers, progress) : await api<{ id: string }>('/jobs', { method: 'POST', body, headers })
     clearJobSubmission(owner, submissionId)
     if (owner === session.user?.id) {
       if (!state.jobs.some(job => job.id === result.id)) {
-        const job: Job = { ...input, id: result.id, createdAt: Date.now(), createdBy: owner, status: 'queued', attempt: 0 }
+        const job: Job = { ...input, fromSaved: !!input.reuseJobId, id: result.id, createdAt: Date.now(), createdBy: owner, status: 'queued', attempt: 0 }
         state = { ...state, jobs: [...state.jobs, job] }
       }
       if (!state.expandedCourses.includes(input.courseId)) library.toggleCourse(input.courseId)
@@ -309,13 +309,14 @@ export const library = {
     await syncAfterWrite()
   },
   async cancel(id: string) { await api(`/jobs/${id}/cancel`, { method: 'POST' }); await syncAfterWrite() },
-  async retry(id: string, transcriptionTarget: string, video?: File, progress?: (percent: number) => void) {
+  async retry(job: Job, transcriptionTarget: string, recording?: File, progress?: (percent: number) => void) {
+    const { id } = job
     const owner = session.user?.id
     const path = `/jobs/${id}/retry`
     const headers = { 'X-LectureVault-STT': transcriptionTarget }
-    if (video) {
+    if (recording) {
       const body = new FormData()
-      body.set('video', video)
+      body.set(job.sourceKind === 'audio' ? 'audio' : 'video', recording)
       await uploadJob(path, body, headers, progress ?? (() => {}))
     } else await api(path, { method: 'POST', headers })
     if (owner === session.user?.id) {

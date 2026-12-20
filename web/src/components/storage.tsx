@@ -1,17 +1,17 @@
 import { Loading } from './ui/loading'
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { Download, FileText, Image, Video } from 'lucide-react'
+import { Download, FileAudio, FileText, Image, Video } from 'lucide-react'
 import { api } from '../data/api'
 import { library, useLibrary } from '../data/store'
-import { reuseMaterialsUrl, type Job, type Note } from '../data/model'
+import { reuseMaterialsUrl, savedSourceKind, type Job, type Note } from '../data/model'
 import { Button } from './ui/button'
 import { ErrorNotice } from './ui/error-notice'
 import { Dialog } from './ui/dialog'
 import { ProgressMeter } from './ui/progress-meter'
 import { TranscriptionNotice } from './transcription-notice'
 
-type Kind = 'video' | 'pdf' | 'transcript' | 'image'
+type Kind = keyof typeof kinds
 type Item = {
   id: string; name: string; size: number; kind: Kind; courseId: string; courseTitle: string
   jobId?: string; jobTitle?: string; noteId?: string
@@ -23,7 +23,7 @@ type Item = {
 type Storage = { limit: number; used: number; temporary: number; reserved: number; items: Item[]; groups: string[][]; editorPercent: number; editorUsed: number }
 type FileUse = { url: string; title: string; detail?: string }
 
-const kinds = { video: 'Видео', pdf: 'Презентации', transcript: 'Расшифровки', image: 'Изображения' }
+const kinds = { video: 'Видео', audio: 'Аудио', pdf: 'Презентации', text: 'Исходные тексты', transcript: 'Расшифровки', image: 'Изображения' }
 const amount = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
 function fileSize(bytes: number) {
   if (bytes > 0 && bytes < 1024) return amount.format(bytes) + ' Б'
@@ -113,8 +113,9 @@ export function StorageSettings() {
   const notesById = new Map(notes.map(note => [note.id, note]))
   const jobsById = new Map(jobs.map(job => [job.id, job]))
   const editorLimit = storage ? Math.floor(storage.limit * storage.editorPercent / 100) : 0
+  const matches = (item: Item) => (!course || item.courseId === course) && (!kind || item.kind === kind)
   const groups = storage?.groups.map(ids => ids.flatMap(id => byId.get(id) ?? []))
-    .filter(group => group.length > 0 && (!course || group.some(item => item.courseId === course)) && (!kind || group[0].kind === kind))
+    .filter(group => group.some(matches))
     .map(items => ({ items, uses: fileUses(items, notesById, jobsById) }))
     .filter(({ items, uses }) => !unlinked || (!uses.length && items.every(item => !item.inUse && !item.referenced)))
   return <section className="settings-section storage-settings">
@@ -129,9 +130,9 @@ export function StorageSettings() {
         <p><strong>{fileSize(storage.used)}</strong> из {fileSize(storage.limit)}</p>
         <span>Свободно {fileSize(Math.max(0, storage.limit - storage.used - storage.reserved))}</span>
         <ProgressMeter label="Использовано хранилища" value={storage.used + storage.reserved} max={storage.limit}/>
-        {storage.temporary > 0 && <p className="field-hint">Временные видео · {fileSize(storage.temporary)}</p>}
+        {storage.temporary > 0 && <p className="field-hint">Временные записи · {fileSize(storage.temporary)}</p>}
       </div>
-      <p className="field-hint">Видео хранится во время распознавания. После обработки остаётся файл расшифровки.</p>
+      <p className="field-hint">После распознавания видео и аудио остаётся только расшифровка. Исходные тексты и PDF сохраняются отдельно.</p>
       <form className="storage-editor-limit" onSubmit={event => { event.preventDefault(); void saveEditorLimit() }}>
         <div>
           <label htmlFor="storage-editor-percent">Лимит для редакторов<span className="sr-only"> в процентах</span></label>
@@ -170,12 +171,13 @@ export function StorageSettings() {
       {!groups?.length && <p className="field-hint">{storage.items.length ? 'По выбранным фильтрам файлов нет.' : 'В ваших категориях пока нет файлов.'}</p>}
       {groups && groups.length > 0 && <ul className="storage-files">
         {groups.map(({ items: group, uses }) => {
-          const item = group.find(reference => reference.courseId === course) ?? group[0]
+          const item = group.find(matches) ?? group[0]
           const copies = [item, ...group.filter(reference => reference.id !== item.id)]
           const locations = new Map(copies.map(reference => [reference.courseId + '\n' + reference.name, reference]))
-          const Icon = item.kind === 'video' ? Video : item.kind === 'image' ? Image : FileText
+          const Icon = item.kind === 'video' ? Video : item.kind === 'audio' ? FileAudio : item.kind === 'image' ? Image : FileText
+          const reusable = ['transcript', 'text', 'pdf'].includes(item.kind) && item.jobs.map(ref => jobsById.get(ref.id)).find(job => job && savedSourceKind(job))
           const status = item.conversion === 'queued' ? 'В очереди на распознавание' : item.conversion === 'processing' ? 'Распознаём видео' :
-            item.temporary ? 'Временное видео' : ''
+            item.temporary ? item.kind === 'audio' ? 'Временное аудио' : 'Временное видео' : ''
           return <li key={item.id}>
             <Icon size={18} aria-hidden="true" className="storage-file-icon"/>
             <div className="storage-file-info">
@@ -195,7 +197,7 @@ export function StorageSettings() {
             </div>
             <div className="storage-file-actions">
               {item.canArchive && <Button variant="outline" size="sm" onClick={() => { setError(''); setAction({ items: [item], type: 'archive' }) }}>Оставить расшифровку</Button>}
-              {item.kind === 'transcript' && item.jobs[0] && <Button asChild variant="outline" size="sm"><Link to={reuseMaterialsUrl({ ...item.jobs[0], courseId: item.courseId })}>Создать конспект</Link></Button>}
+              {reusable && <Button asChild variant="outline" size="sm"><Link to={reuseMaterialsUrl(reusable)}>Создать конспект</Link></Button>}
               {!item.temporary && <Button asChild variant="ghost" size="icon"><a href={'/api/assets/' + item.id} download aria-label={'Скачать ' + item.name}><Download size={16}/></a></Button>}
               {group.every(reference => !reference.inUse && !reference.referenced) && <Button variant="ghost" size="sm" onClick={() => { setError(''); setAction({ items: copies, type: 'delete' }) }}>Удалить</Button>}
             </div>

@@ -19,7 +19,10 @@ storage/
 *.wav
 *.mp3
 *.flac
+*.m4a
+*.ogg
 *.pdf
+!/web/public/examples/hash-tables.pdf
 *.pptx
 test-results/
 playwright-report/
