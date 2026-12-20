@@ -99,7 +99,7 @@ export function NoteActions({ note, course, children, tableRow, toolbar }: NoteA
 
   const menu = <>
     <ActionMenu label={toolbar ? 'Действия заметки' : `Действия заметки «${note.title}»`}>
-      <Button asChild variant="ghost" size="sm"><Link to={url}>Открыть</Link></Button>
+      {location.pathname !== url && <Button asChild variant="ghost" size="sm"><Link to={url}>Открыть</Link></Button>}
       {writable && <Button asChild variant="ghost" size="sm"><Link to={url + '/edit'}>Редактировать</Link></Button>}
       <NoteExportLinks id={note.id}/>
       {canMove && <Button variant="ghost" size="sm" onClick={chooseCategory}>Переместить в папку</Button>}
@@ -129,7 +129,7 @@ export function NoteActions({ note, course, children, tableRow, toolbar }: NoteA
       mover.setDragged(note)
     }} onDragEnd={() => mover.setDragged(undefined)}
     onContextMenu={event => {
-      if ((event.target as Element).closest('[role=dialog]')) return
+      if ((event.target as Element).closest('[role=dialog]') !== event.currentTarget.closest('[role=dialog]')) return
       event.preventDefault()
       openRowActions(event.currentTarget, { x: event.clientX, y: event.clientY })
     }}

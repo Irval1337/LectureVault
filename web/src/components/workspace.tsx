@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Link, NavLink } from 'react-router-dom'
-import { BookOpen, Download, ListOrdered, Menu, Plus, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings, Search } from 'lucide-react'
+import { BookOpen, Download, ListOrdered, Menu, PencilLine, Plus, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings, Search } from 'lucide-react'
 import { Button } from './ui/button'
 import { ActionMenu } from './ui/action-menu'
 import { TabBar } from './ui/tab-bar'
@@ -37,7 +37,7 @@ export function ReaderActions({ note, contextOpen, onToggleContext, onEdit, cour
   note: Note; onEdit?: () => void; course: Course; contextAvailable?: boolean; contextOpen: boolean; onToggleContext: () => void
 }) {
   return <div className="reader-toolbar">
-    {onEdit && <Button variant="ghost" size="sm" onClick={onEdit}>Редактировать</Button>}
+    {onEdit && <Button className="reader-edit" variant="ghost" size="sm" onClick={onEdit} aria-label="Редактировать" title="Редактировать"><PencilLine size={16}/><span>Редактировать</span></Button>}
     <ActionMenu label="Скачать заметку" className="reader-download" trigger={<><Download size={14}/><span>Скачать</span></>}>
       <NoteExportLinks id={note.id}/>
     </ActionMenu>

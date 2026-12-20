@@ -305,8 +305,8 @@ export default function App() {
       <ActivityRail basePath={basePath} queueCount={activeJobs.length} section={isNew || isImport ? 'create' : isQueue ? 'queue' : isSettings ? 'settings' : 'library'} onCreate={() => startNew()} onSearch={focusSearch} onExpand={() => toggleNavigator(false)} />
       <aside id="course-navigator" className="sidebar left desktop-sidebar">{sidebar}</aside>
       <main className={`center main-content ${activeNote ? 'reader-page' : activeCourse ? 'category-page' : 'section-page'}`} id="main-content">
-        <WorkspaceHeader label={activeNote ? `${activeNote.title}.md` : isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека'} mode={activeNote ? isEditing ? 'Редактирование' : 'Чтение' : ''} onOpenNavigation={() => setMobileNav(true)} breadcrumbs={activeCourse && activePath && (activeNote || activePath.includes('/')) ? <PathMenu course={activeCourse} path={activePath} reading={!!activeNote}/> : isQueue || isSettings ? <span className="global-location">LectureVault</span> : <><Link to={basePath || '/'}>Библиотека</Link>{activeCourse && <><ChevronRight size={12} />{activeNote || activePath ? <Link to={folderLink(activeCourse.id)}>{activeCourse.title}</Link> : <span aria-current="page" title={activeCourse.title}>{activeCourse.title}</span>}
-          {activePath.split('/').filter(Boolean).map((name,i,parts) => <Fragment key={i}><ChevronRight size={12}/>{!activeNote && i === parts.length - 1 ? <span aria-current="page" title={name}>{name}</span> : <Link title={name} to={folderLink(activeCourse.id,parts.slice(0,i+1).join('/'))}>{name}</Link>}</Fragment>)}</>}{!activeCourse && (isNew || isImport || isQueue || isSettings) && <><ChevronRight size={12} /><span>{isNew ? 'Новый конспект' : isImport ? 'Импорт Markdown' : isSettings ? 'Настройки' : 'Очередь заданий'}</span></>}</>} actions={activeNote?.contentLoaded && activeCourse && !isEditing ? <ReaderActions note={activeNote} course={activeCourse} contextAvailable={hasReaderContext} onEdit={activeCourse?.role === 'owner' || activeCourse?.role === 'editor' ? () => navigate(`/notes/${activeNote.id}/edit`) : undefined} contextOpen={contextOpen} onToggleContext={() => setContextOpen(!contextOpen)} /> : undefined} />
+        <WorkspaceHeader label={activeNote ? `${activeNote.title}.md` : isNew ? 'Сгенерировать конспект' : isImport ? 'Импорт Markdown' : isQueue ? 'Очередь заданий' : isSettings ? 'Настройки' : (activePath.split('/').at(-1) || activeCourse?.title) ?? 'Библиотека'} mode={activeNote ? isEditing ? 'Редактирование' : 'Чтение' : ''} onOpenNavigation={() => setMobileNav(true)} breadcrumbs={activeCourse && activeNote && !isEditing ? <PathMenu course={activeCourse} path={activePath} reading/> : activeCourse && activePath && (activeNote || activePath.includes('/')) ? <PathMenu course={activeCourse} path={activePath} editing={isEditing}/> : isQueue || isSettings ? <span className="global-location">LectureVault</span> : <><Link to={basePath || '/'}>Библиотека</Link>{activeCourse && <><ChevronRight size={12} />{activeNote || activePath ? <Link to={folderLink(activeCourse.id)}>{activeCourse.title}</Link> : <span aria-current="page" title={activeCourse.title}>{activeCourse.title}</span>}
+          {activePath.split('/').filter(Boolean).map((name,i,parts) => <Fragment key={i}><ChevronRight size={12}/>{!activeNote && i === parts.length - 1 ? <span aria-current="page" title={name}>{name}</span> : <Link title={name} to={folderLink(activeCourse.id,parts.slice(0,i+1).join('/'))}>{name}</Link>}</Fragment>)}</>}{!activeCourse && (isNew || isImport || isQueue || isSettings) && <><ChevronRight size={12} /><span>{isNew ? 'Новый конспект' : isImport ? 'Импорт Markdown' : isSettings ? 'Настройки' : 'Очередь заданий'}</span></>}</>} actions={activeNote?.contentLoaded && activeCourse && !isEditing ? <ReaderActions key={activeNote.id} note={activeNote} course={activeCourse} contextAvailable={hasReaderContext} onEdit={activeCourse?.role === 'owner' || activeCourse?.role === 'editor' ? () => navigate(`/notes/${activeNote.id}/edit`) : undefined} contextOpen={contextOpen} onToggleContext={() => setContextOpen(!contextOpen)} /> : undefined} />
         {syncError && <ErrorNotice className="storage-error" message={syncError}>
           <Button size="sm" variant="outline" onClick={() => void library.tick()}>Обновить список</Button>
         </ErrorNotice>}
@@ -369,17 +369,22 @@ export default function App() {
   </NoteMoveProvider>
 }
 
-function PathMenu({course, path, reading}: {course: Course; path: string; reading: boolean}) {
-  const parts = path.split('/')
-  const last = parts.at(-1)!
-  return <div className="compact-path">
+function PathMenu({ course, path, reading, editing }: { course: Course; path: string; reading?: boolean; editing?: boolean }) {
+  const parts = path.split('/').filter(Boolean)
+  const last = parts.at(-1) ?? course.title
+  const full = [course.title, ...parts].join(' › ')
+  return <div className={reading ? 'compact-path reader-path' : 'compact-path'}>
+    {reading && <Link className="parent-folder" to={folderLink(course.id, path)} title={`К папке «${full}»`} aria-label={`К папке «${last}»`}>
+      <ArrowLeft size={16} aria-hidden="true"/><span>{last}</span><span className="short-label">К папке</span>
+    </Link>}
     <ActionMenu label="Полный путь к папке" className="path-menu" trigger={<Folder size={16}/>}>
       <Link to="/">Библиотека</Link>
       <Link to={folderLink(course.id)}>{course.title}</Link>
       {parts.map((name,i) => <Link key={i} to={folderLink(course.id,parts.slice(0,i+1).join('/'))}>{name}</Link>)}
     </ActionMenu>
-    <ChevronRight size={12}/>
-    {reading ? <Link title={last} to={folderLink(course.id,path)}>{last}</Link> : <span aria-current="page" title={last}>{last}</span>}
+    {!reading && <><ChevronRight size={12}/>
+      {editing ? <Link title={last} to={folderLink(course.id,path)}>{last}</Link> : <span aria-current="page" title={last}>{last}</span>}
+    </>}
   </div>
 }
 
