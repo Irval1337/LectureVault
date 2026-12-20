@@ -208,6 +208,28 @@ def test_ambiguous_opt_out_and_timeout_after_internal_post(scenario):
     assert internal == [True] and failed['errorCode'] == 'RUNNER_UNAVAILABLE' and 'оплат' in failed['error']
 
 
+def test_audio_upload_resumes_remote_mp3_and_shares_completed_pcm_with_video(scenario, monkeypatch):
+    s = scenario
+    monkeypatch.setenv('LV_STT_FORMAT', 'auto')
+    metadata = dict(courseId=s.course, title='Запись', provider='openai', model='test')
+    s.id = s.client.post('/api/jobs', data={'metadata': json.dumps(metadata)}, files={
+        'audio': ('seminar.ogg', b'OggSsynthetic'), 'pdf': ('slides.pdf', b'%PDF-1.7 synthetic'),
+    }).raise_for_status().json()['id']
+    s.route = '/api/jobs/' + s.id
+    s.responses = [None, (429, {}, {'Retry-After': '3600'})]
+    failed = s.run()
+    assert failed['sourceKind'] == 'audio' and failed['canRetry'] and s.counts() == (1, 1)
+    initialize(s.settings)
+    worker.recover_interrupted(s.settings)
+    s.client.post(s.route + '/retry').raise_for_status()
+    ready = s.run()
+    assert ready['pdfAssetId'] == failed['pdfAssetId'] and 'sourceAssetId' not in ready
+    assert ready['status'] == 'waiting_generation' and s.counts() == (0, 0)
+    assert s.calls == [1, 2, 2, 3] and s.encodings == [(i, 64) for i in s.calls]
+    s.start()  # The synthetic decoder emits the same PCM for this video.
+    assert s.run()['transcriptReused'] and s.calls == [1, 2, 2, 3]
+
+
 def test_restart_after_35_of_40_is_atomic_and_does_not_repay(scenario, caplog):
     s = scenario
     caplog.set_level(logging.INFO, logger='lecturevault.speech')

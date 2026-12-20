@@ -379,8 +379,9 @@ def reuse_recognition(settings, job, source_digest, key):
     with connect(settings) as db:
         db.execute('BEGIN IMMEDIATE')
         transcript_actor(db, job, external_settings=settings if settings.stt_provider != 'local' else None)
+        # A user-supplied TXT can share the same bytes without being a retained STT result.
         assets = db.execute("""SELECT DISTINCT a.path,a.size,a.sha256 FROM speech_results s
-            JOIN assets a ON a.sha256=s.text_sha256 AND a.mime='text/plain'
+            JOIN assets a ON a.sha256=s.text_sha256 AND a.mime='text/plain' AND a.transcript_language IS NOT NULL
             WHERE s.audio_sha256=? AND s.language=? AND s.engine=?""", key).fetchall()
         for asset in assets:
             existing = transcript_file(settings, asset)

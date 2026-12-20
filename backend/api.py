@@ -1924,7 +1924,7 @@ def create_app(settings: Settings | None = None):
                     changes = dict(sourceName=item.name, sourceSize=item.size, videoPath=Path(path).name,
                                    sourceAssetId=item.id, sourceSha256=item.sha256, temporaryVideo=True,
                                    videoExpiresAt=now() + RETRY_VIDEO_TTL)
-                    db.execute("UPDATE jobs SET payload=json_patch(json_remove(payload,'$.transcriptAssetId'),?) WHERE id=?",
+                    db.execute("UPDATE jobs SET payload=json_patch(json_remove(payload,'$.transcriptAssetId','$.fromSaved'),?) WHERE id=?",
                                (json.dumps(changes), job_id))
                 db.execute("""UPDATE jobs SET payload=json_remove(payload,'$.failedStage','$.stageStartedAt',
                     '$.transcriptReused','$.slidesReused','$.slideTextCondensed','$.slidesPartial'),

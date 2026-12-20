@@ -251,6 +251,39 @@ def test_non_speech_quota_acl_retry_and_deletion(env, pipeline):
     assert not list((settings.data / 'assets').iterdir()) and not list((settings.jobs / 'blobs').iterdir())
 
 
+def test_manual_text_cannot_resurrect_a_deleted_speech_result_on_retry(env, pipeline, monkeypatch):
+    client, settings, _, _ = env
+    cid = course(client)
+    old = worker.rpc
+    recognition = []
+
+    def keyed(settings, service, path, body, **options):
+        if path == '/transcribe':
+            if body.get('preparedAudio'):
+                recognition.append(body['jobId'])
+            return {'audioSha256': 'a' * 64, 'engineVersion': 'b' * 64, 'text': 'Одинаковые байты текста.'}
+        return old(settings, service, path, body, **options)
+
+    monkeypatch.setattr(worker, 'rpc', keyed)
+    first = submit(client, cid, {'audio': AUDIO}).json()['id']
+    process(settings, first, True)
+    tid = client.get('/api/jobs/' + first).json()['transcriptAssetId']
+    content = client.get('/api/assets/' + tid).content
+    manual = submit(client, cid, {'text': ('same.txt', content)}).json()['id']
+    process(settings, manual)
+    copy = submit(client, cid, reuseJobId=first).json()['id']
+    route = '/api/jobs/' + copy
+    assert worker.claim(settings, 'generation')['id'] == copy
+    worker.recover_interrupted(settings)
+    client.delete('/api/storage/assets/' + tid).raise_for_status()
+    assert client.get(route).json()['retryNeedsVideo']
+    client.post(route + '/retry', files={'audio': AUDIO}).raise_for_status()
+    assert not client.get(route).json().get('fromSaved')
+    process(settings, copy, True)
+    assert recognition == [first, copy]
+    assert client.get(route).json()['status'] == 'ready'
+
+
 def test_audio_retry_replacement_is_private_and_does_not_bypass_limits(env, pipeline, monkeypatch):
     client, settings, _, _ = env
     cid = course(client, 'shared')
