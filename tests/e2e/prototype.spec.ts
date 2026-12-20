@@ -36,15 +36,15 @@ test('registration and email verification → empty account → manual Note with
   const link = await emailLink(page.request, email, '/verify-email')
   await page.goto(link)
   await page.getByRole('button', { name: 'Подтвердить email', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Нет категорий', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Нет папок', exact: true })).toBeVisible()
   for (const width of [1440, 768, 390]) {
     await page.setViewportSize({ width, height: width === 1440 ? 1000 : 844 }); await capture(page, `empty-${width}`)
   }
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.locator('.desktop-sidebar .library-nav').getByRole('button', { name: 'Добавить заметку', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Создать заметку', exact: true }).click()
-  await page.getByLabel('Название категории', { exact: true }).fill('Теория распределённых систем')
-  await page.getByRole('button', { name: 'Создать категорию', exact: true }).click()
+  await page.getByLabel('Название папки', { exact: true }).fill('Теория распределённых систем')
+  await page.getByRole('button', { name: 'Создать папку', exact: true }).click()
   await expect(page.locator('.milkdown .ProseMirror')).toBeVisible()
   await page.getByLabel('Название заметки', { exact: true }).fill('Репликация и консистентность')
   await page.getByRole('tab', { name: 'Markdown', exact: true }).click()

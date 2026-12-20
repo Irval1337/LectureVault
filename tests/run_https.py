@@ -162,7 +162,7 @@ try {
  const confirmEmail = page.getByRole('button',{name:'Подтвердить email',exact:true});
  await expect(confirmEmail).toBeEnabled();
  await confirmEmail.click();
- await expect(page.getByRole('heading',{name:'Нет категорий',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Нет папок',exact:true})).toBeVisible();
  const cookie = (await context.cookies()).find(c=>c.name==='__Host-lv_session');
  expect(cookie?.secure).toBe(true); expect(cookie?.httpOnly).toBe(true); expect(cookie?.sameSite).toBe('Strict'); expect(cookie?.path).toBe('/');
  const status = await page.evaluate(async()=>{

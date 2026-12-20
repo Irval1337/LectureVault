@@ -115,7 +115,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
     event.preventDefault()
     if (draftRef.current.upload || busy || blocked || uploading) return
     const next: Record<string, string> = sourceJob ? {} : materialErrors(materials)
-    if (!validDestination) next.courseId = 'Выберите категорию для конспекта.'
+    if (!validDestination) next.courseId = 'Выберите папку для конспекта.'
     if (draft.wordGoal && (!/^\d+$/.test(draft.wordGoal) || +draft.wordGoal < 100 || +draft.wordGoal > 5000)) next.wordGoal = 'Введите от 100 до 5000 слов.'
     if (errors.pdf && !sourceJob) next.pdf = errors.pdf
     if (!canGenerate) next.provider = 'Выберите подключённого провайдера и модель.'
@@ -166,7 +166,7 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
     setUpload(request)
   }
   if (fromJob && !sourceJob) return <><PageHeading title="Материалы недоступны" /><Button asChild><Link to="/new">Добавить материалы</Link></Button></>
-  if (!writableCourses.length) return <><PageHeading title="Новый конспект" description="Сначала создайте категорию." /><Button onClick={createCourse}>Создать категорию</Button></>
+  if (!writableCourses.length) return <><PageHeading title="Новый конспект" description="Сначала создайте папку." /><Button onClick={createCourse}>Создать папку</Button></>
   return <>
     <PageHeading title="Новый конспект" />
     {settingsUnavailable && <p role="alert" className="field-error">Настройки формы доступны только до перезагрузки этой вкладки.</p>}
@@ -174,13 +174,13 @@ export function CreateNotePage({ state, createCourse, draftRef, notifyUpload, up
       <fieldset className="generation-fields" disabled={busy}>
       <div className="generation-basics">
         <div className="field-group"><label className="field-label" htmlFor="note-title">Название</label><input id="note-title" maxLength={120} placeholder="Лекция 1. Введение" value={draft.title} onChange={event => change('title', event.target.value)} aria-invalid={!!errors.title} aria-describedby={errors.title ? 'note-title-error' : undefined} />{errors.title && <p id="note-title-error" className="field-error" role="alert">{errors.title}</p>}</div>
-        <div className="field-group"><div className="field-label-row"><label className="field-label" htmlFor="note-course">Сохранить в категорию</label>{!sourceJob && <button type="button" className="inline-action" onClick={createCourse}>Создать категорию</button>}</div><div className="course-select"><Folder size={16} /><select id="note-course" value={validDestination ? draft.courseId + (draft.category ? '/' + draft.category : '') : ''} aria-invalid={!!errors.courseId} aria-describedby={errors.courseId ? 'note-course-error' : undefined} onChange={event => {
+        <div className="field-group"><div className="field-label-row"><label className="field-label" htmlFor="note-course">Сохранить в папку</label>{!sourceJob && <button type="button" className="inline-action" onClick={createCourse}>Создать папку</button>}</div><div className="course-select"><Folder size={16} /><select id="note-course" value={validDestination ? draft.courseId + (draft.category ? '/' + draft.category : '') : ''} aria-invalid={!!errors.courseId} aria-describedby={errors.courseId ? 'note-course-error' : undefined} onChange={event => {
           const [course, ...parts] = event.target.value.split('/')
           setParams({course, folder: parts.join('/'), ...(fromJob ? { fromJob } : {})}, {replace:true})
-        }}>{!validDestination && <option value="" disabled>Выберите другую категорию</option>}<CategoryOptions courses={sourceJob ? writableCourses.filter(course => course.id === sourceJob.courseId) : writableCourses}/></select><ChevronDown size={14} /></div>{errors.courseId && <p id="note-course-error" className="field-error" role="alert">{errors.courseId}</p>}</div>
+        }}>{!validDestination && <option value="" disabled>Выберите другую папку</option>}<CategoryOptions courses={sourceJob ? writableCourses.filter(course => course.id === sourceJob.courseId) : writableCourses}/></select><ChevronDown size={14} /></div>{errors.courseId && <p id="note-course-error" className="field-error" role="alert">{errors.courseId}</p>}</div>
       </div>
-      {!validDestination && <p role="alert" className="field-error">Прежняя категория недоступна. Выберите новое место, чтобы продолжить.</p>}
-      {destination?.workspace === 'shared' && <p className="field-hint">Участники общей категории получат доступ к конспекту и его материалам.</p>}
+      {!validDestination && <p role="alert" className="field-error">Прежняя папка недоступна. Выберите новое место, чтобы продолжить.</p>}
+      {destination?.workspace === 'shared' && <p className="field-hint">Участники общей папки получат доступ к конспекту и его материалам.</p>}
       <div className="generation-layout">
         <section className="form-section">
           {sourceJob ? <><div className="form-section-title"><h2>Источник</h2></div>

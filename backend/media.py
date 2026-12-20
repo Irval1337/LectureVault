@@ -306,7 +306,7 @@ def check_transcript_quota(db, settings, actor):
     if actor.sender != actor.owner:
         percent, used = editor_usage(db, actor.owner)
         if used > settings.user_quota * percent // 100:
-            raise JobError('STORAGE_QUOTA', 'Лимит загрузок редакторов в этой категории исчерпан.')
+            raise JobError('STORAGE_QUOTA', 'Лимит загрузок редакторов в этой папке исчерпан.')
     if usage['stored'] + usage['reserved'] > settings.user_quota or sum(storage_usage(db)) > settings.total_quota:
         raise JobError('STORAGE_QUOTA', 'Нет места для расшифровки. Освободите место перед повтором.')
 
@@ -323,7 +323,7 @@ def transcript_actor(db, job, *, existing=False, external_settings=None):
     if archive:
         # The course owner authorizes conversion of a retained historical source.
         if row['disabled']:
-            raise JobError('ACCESS_REVOKED', 'Права на запись в категорию отозваны.')
+            raise JobError('ACCESS_REVOKED', 'Права на запись в папку отозваны.')
     elif not (existing and row['status'] == job.get('status') and row['status'] in ('ready', 'failed', 'cancelled')):
         check_active(db, job['id'])
     if external_settings:

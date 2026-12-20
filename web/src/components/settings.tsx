@@ -61,7 +61,7 @@ export function SettingsPage() {
   }
   const removeAccount = (event: FormEvent) => {
     event.preventDefault()
-    if (!window.confirm('Удалить аккаунт, личные материалы и принадлежащие вам общие категории для всех участников? Это действие нельзя отменить.')) return
+    if (!window.confirm('Удалить аккаунт, личные материалы и принадлежащие вам общие папки для всех участников? Это действие нельзя отменить.')) return
     void run('account', async () => {
       await api('/account', { method: 'DELETE', body: JSON.stringify({ password: deletionPassword }) })
       setDeletionPassword('')
@@ -111,7 +111,7 @@ export function SettingsPage() {
         </section>
         <details className="account-removal">
           <summary>Удалить аккаунт</summary>
-          <p>Будут удалены ваши подключения, личные материалы и общие категории, которыми вы владеете. Заметки в чужих категориях сохранятся.</p>
+          <p>Будут удалены ваши подключения, личные материалы и общие папки, которыми вы владеете. Заметки в чужих папках сохранятся.</p>
           <form className="settings-form" onSubmit={removeAccount}>
             <div className="settings-field"><label className="field-label" htmlFor="deletion-password">Пароль для подтверждения</label><PasswordInput id="deletion-password" description="пароль для подтверждения" value={deletionPassword} onChange={event => setDeletionPassword(event.target.value)} autoComplete="current-password" maxLength={128} required /></div>
             <Button size="sm" variant="outline" type="submit" disabled={busy}>Удалить аккаунт и данные</Button>

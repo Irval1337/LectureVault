@@ -24,4 +24,4 @@ def check_active(db, job_id):
     if not row or row['status'] in ('ready', 'failed', 'cancelled'):
         raise JobStopped()
     if row['error_code'] == 'ACCESS_REVOKED' or not row['writable']:
-        raise JobError('ACCESS_REVOKED', 'Права на запись в категорию отозваны.')
+        raise JobError('ACCESS_REVOKED', 'Права на запись в папку отозваны.')

@@ -14,7 +14,7 @@ export function ActivityRail({ basePath, queueCount, section, onCreate, onSearch
   onExpand: () => void; onCreate: () => void; onSearch: () => void
 }) {
   return <nav className="activity-rail" aria-label="Основные разделы">
-    <button className="rail-button expand-navigator" aria-controls="course-navigator" aria-label="Развернуть панель категорий" aria-expanded={false} title="Развернуть панель категорий" onClick={onExpand}><PanelLeftOpen size={19}/></button>
+    <button className="rail-button expand-navigator" aria-controls="course-navigator" aria-label="Развернуть панель папок" aria-expanded={false} title="Развернуть панель папок" onClick={onExpand}><PanelLeftOpen size={19}/></button>
     <Link className={`rail-button ${section === 'library' ? 'active' : ''}`} to={basePath || '/'} title="Библиотека" aria-label="Библиотека" aria-current={section === 'library' ? 'location' : undefined}><BookOpen size={19} /></Link>
     {<button className={`rail-button ${section === 'create' ? 'active' : ''}`} title="Добавить заметку" aria-label="Добавить заметку" aria-pressed={section === 'create'} onClick={onCreate}><Plus size={19} /></button>}
     {<NavLink to="/queue" className="rail-button" title="Очередь заданий" aria-label={`Очередь заданий${queueCount ? `: ${queueCount} в работе` : ''}`}><ListOrdered size={19} /></NavLink>}

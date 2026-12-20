@@ -496,7 +496,7 @@ def test_failed_video_retries_use_original_deadline_and_delete_after_speech(env,
 def test_failed_recording_stays_private_and_role_revocation_drops_it(env, monkeypatch):
     client, settings, _, editor = env
     cid = course(client)
-    target = course(client, title='Другая категория')
+    target = course(client, title='Другая папка')
     share(client, cid, 'editor')
     login(client, 'reader')
 

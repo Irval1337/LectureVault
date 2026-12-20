@@ -115,7 +115,7 @@ test('a confirmed note stays editable when refreshing the library fails', async 
   await signIn(page, accounts.author)
   const course = await createCourse(page.request, 'Сохранение без списка ' + Date.now())
   await page.goto('/courses/' + course)
-  await expect(page.getByText('Категория пока пуста.')).toBeVisible()
+  await expect(page.getByText('Папка пока пуста.')).toBeVisible()
   const stale = await (await page.request.get('/api/state')).json()
   let release!: () => void
   let started!: () => void

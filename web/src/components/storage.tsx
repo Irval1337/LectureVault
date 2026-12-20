@@ -152,11 +152,11 @@ export function StorageSettings() {
         </div>
       </form>
       {(storage.items.length > 0 || course) && <div className="storage-filters">
-        <label>Категория<select value={course} onChange={event => navigate({
+        <label>Папка<select value={course} onChange={event => navigate({
           search: event.target.value ? new URLSearchParams({ course: event.target.value }).toString() : '', hash: '#storage',
         }, { replace: true, state: location.state })}>
-          <option value="">Все категории</option>
-          {course && !courses.has(course) && <option value={course}>Выбранная категория</option>}
+          <option value="">Все папки</option>
+          {course && !courses.has(course) && <option value={course}>Выбранная папка</option>}
           {[...courses].map(([id, title]) => <option key={id} value={id}>{title}</option>)}
         </select></label>
         <label>Тип файла<select value={kind} onChange={event => setKind(event.target.value as Kind | '')}>
@@ -168,7 +168,7 @@ export function StorageSettings() {
           <option value="unlinked">Без заметок и заданий</option>
         </select></label>
       </div>}
-      {!groups?.length && <p className="field-hint">{storage.items.length ? 'По выбранным фильтрам файлов нет.' : 'В ваших категориях пока нет файлов.'}</p>}
+      {!groups?.length && <p className="field-hint">{storage.items.length ? 'По выбранным фильтрам файлов нет.' : 'В ваших папках пока нет файлов.'}</p>}
       {groups && groups.length > 0 && <ul className="storage-files">
         {groups.map(({ items: group, uses }) => {
           const item = group.find(matches) ?? group[0]

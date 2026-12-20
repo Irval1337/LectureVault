@@ -5,7 +5,7 @@ test('real users: owner adds by email, viewer is read-only, editor conflicts pre
   const bContext = await browser.newContext({ baseURL: process.env.TEST_BASE_URL })
   const a = await aContext.newPage(); const b = await bContext.newPage()
   await signIn(a, accounts.author); await signIn(b, accounts.reader)
-  const cid = await createCourse(a.request, `Совместная категория ${Date.now()}`, 'shared')
+  const cid = await createCourse(a.request, `Совместная папка ${Date.now()}`, 'shared')
   const note = await (await a.request.post('/api/notes', { headers, data: { courseId: cid, title: 'Общая заметка', markdown: '## Начало\n\nИсходный текст.' } })).json()
   expect((await b.request.get(`/api/notes/${note.id}`)).status()).toBe(404)
   await a.goto(`/courses/${cid}`); await a.getByRole('button', { name: 'Доступ', exact: true }).click()

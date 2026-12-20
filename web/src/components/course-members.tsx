@@ -204,7 +204,7 @@ export function CourseMembers({ course, inherited, onClose }: { course: Course; 
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }} className="course-members"
-    title="Доступ к категории" description={inherited ? 'Права действуют на всю категорию «' + course.title + '».' : course.title}>
+    title="Доступ к папке" description={inherited ? 'Права действуют на всю папку «' + course.title + '».' : course.title}>
     {!members && !error && <Loading />}
     {owner && members && <>
       <section className="invite-links">

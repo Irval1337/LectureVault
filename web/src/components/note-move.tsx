@@ -90,7 +90,7 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
       return
     }
     setPendingNote(undefined)
-    if (copy) { setAnnouncement('Копия сохранена в категории «' + course.title + '».'); return }
+    if (copy) { setAnnouncement('Копия сохранена в папке «' + course.title + '».'); return }
     setAnnouncement(`«${note.title}» перемещена в «${[course.title, path].filter(Boolean).join(' › ')}».`)
   }
 
@@ -129,8 +129,8 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
       }
       setDialog(undefined)
       setAnnouncement(destination === 'library'
-        ? `Категория «${categoryName(source)}» теперь на первом уровне библиотеки.`
-        : `Категория «${categoryName(source)}» перемещена в «${locationLabel(destination)}».`)
+        ? `Папка «${categoryName(source)}» теперь на первом уровне библиотеки.`
+        : `Папка «${categoryName(source)}» перемещена в «${locationLabel(destination)}».`)
       return true
     } catch (error) {
       if (error instanceof ApiError && error.code === 'CATEGORY_ACCESS_CHANGE' && error.confirmation) {
@@ -167,10 +167,10 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
       </div>
     </Dialog>}
     {dialog && <Dialog open onOpenChange={open => { if (!open && !saving) setDialog(undefined) }}
-      title={dialog.confirmation ? 'Подтвердить перенос' : 'Переместить категорию'} description={locationLabel(dialog.source)}>
+      title={dialog.confirmation ? 'Подтвердить перенос' : 'Переместить папку'} description={locationLabel(dialog.source)}>
       <form className="course-form" onSubmit={submit}>
         {dialog.confirmation && dialog.destination
-          ? <><p className="field-label">Категория назначения</p><p>{destinationLabel(dialog.destination)}</p>
+          ? <><p className="field-label">Папка назначения</p><p>{destinationLabel(dialog.destination)}</p>
             <p className="field-hint">{dialog.confirmation.message}</p></>
           : <>
             <label className="field-label" htmlFor={inputId}>Куда переместить</label>
@@ -179,12 +179,12 @@ export function NoteMoveProvider({ courses, children }: { courses: Course[]; chi
               setDialog({ ...dialog, destination })
               setError('')
             }}>
-              <option value="" disabled>Выберите категорию</option>
+              <option value="" disabled>Выберите папку</option>
               {canPromote(dialog.source) && <option value="library">В корень библиотеки</option>}
               {targets.filter(target => canMoveCategory(dialog.source, target)).map(target =>
                 <option value={locationKey(target)} key={locationKey(target)}>{locationLabel(target)}</option>)}
             </select>
-            <p className="field-hint">Вместе с категорией переместятся её подкатегории, заметки и материалы.</p>
+            <p className="field-hint">Вместе с папкой переместятся её подпапки, заметки и материалы.</p>
           </>}
         {error && <ErrorNotice message={error}/>}
         <div className="dialog-actions">
@@ -207,7 +207,7 @@ export function CategoryExplorer({ children }: { children: ReactNode }) {
   function isRootSpace(element: EventTarget | null, explorer: HTMLElement) {
     return element === explorer || (element instanceof Element && !!element.closest('.category-root-drop'))
   }
-  return <nav className="explorer" aria-label="Категории и конспекты"
+  return <nav className="explorer" aria-label="Папки и конспекты"
     onDragOver={event => {
       if (!active || !event.dataTransfer.types.includes(categoryDragType)) return
       const rootSpace = isRootSpace(event.target, event.currentTarget)

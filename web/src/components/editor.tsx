@@ -277,7 +277,7 @@ function ReadOnlyNote({ note, prefix }: {note: Note; prefix: string}) {
     return () => window.removeEventListener('storage', refresh)
   }, [prefix])
   return <div className="quiet-empty"><h1>Только чтение</h1>
-    <p>Попросите владельца категории дать вам права на редактирование.</p>
+    <p>Попросите владельца папки дать вам права на редактирование.</p>
     {copies.map(({key,draft}) => <section key={key}>
       <p>Локальный черновик «{draft.title}» остался на устройстве.</p>
       <Button variant="outline" onClick={() => downloadText(draft.markdown, draft.title + '.md')}>Скачать черновик</Button>

@@ -750,8 +750,8 @@ def confirm_note_move(c, route, payload):
 
 def test_move_note_between_courses_preserves_shared_assets_and_versions(env):
     c, settings, _, _ = env
-    source = course(c, 'shared', 'Исходная категория')
-    destination = course(c, title='Личная категория')
+    source = course(c, 'shared', 'Исходная папка')
+    destination = course(c, title='Личная папка')
     share(c, source)
     c.post(f'/api/courses/{destination}/folders', json={'name': 'Архив'}).raise_for_status()
     moved = note(c, source)
@@ -784,12 +784,12 @@ def test_move_note_between_courses_preserves_shared_assets_and_versions(env):
 
 def test_move_to_another_course_requires_rights_on_both_sides(env):
     c, _, _, _ = env
-    source = course(c, 'shared', 'Общая категория')
+    source = course(c, 'shared', 'Общая папка')
     owner_note = note(c, source)
     share(c, source, 'editor')
     login(c, 'reader')
     own_note = note(c, source)
-    private = course(c, title='Личная категория редактора')
+    private = course(c, title='Личная папка редактора')
     assert c.put(f'/api/notes/{owner_note["id"]}/category', json={'courseId': private, 'path': ''}).status_code == 403
     assert c.put(f'/api/notes/{own_note["id"]}/category', json={'courseId': private, 'path': 'Нет такой папки'}).status_code == 404
     confirm_note_move(c, f'/api/notes/{own_note["id"]}/category', {'courseId': private, 'path': ''})

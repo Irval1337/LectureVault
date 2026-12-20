@@ -221,7 +221,7 @@ def create_app(settings: Settings | None = None):
                 if member:
                     role = member['role']
         if not role:
-            raise HTTPException(404, 'Категория не найдена или недоступна.')
+            raise HTTPException(404, 'Папка не найдена или недоступна.')
         if (write and role == 'viewer') or (owner and role != 'owner'):
             raise HTTPException(403, 'Недостаточно прав для этого действия.')
         return course, role
@@ -401,7 +401,7 @@ def create_app(settings: Settings | None = None):
     def create_course(body: CourseInput, user_id=Depends(user)):
         title = body.title.strip()
         if not title:
-            raise HTTPException(422, 'Введите название категории.')
+            raise HTTPException(422, 'Введите название папки.')
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             course_id = insert_course(db, title, body.workspace, user_id)
@@ -410,9 +410,9 @@ def create_app(settings: Settings | None = None):
     def insert_course(db, title, workspace, user_id):
         titles = db.execute('SELECT title FROM courses WHERE owner_id=?', (user_id,)).fetchall()
         if len(titles) >= 100:
-            raise HTTPException(422, 'Не более 100 собственных категорий.')
+            raise HTTPException(422, 'Не более 100 собственных папок.')
         if any(row['title'].casefold() == title.casefold() for row in titles):
-            raise HTTPException(409, 'В библиотеке уже есть категория с таким названием.')
+            raise HTTPException(409, 'В библиотеке уже есть папка с таким названием.')
         course_id = uid()
         db.execute('INSERT INTO courses VALUES (?,?,?,?,?)', (course_id, title, workspace, user_id, now()))
         return course_id
@@ -495,7 +495,7 @@ def create_app(settings: Settings | None = None):
             effective = current if current in ('editor', 'owner') else row['role']
             if action == 'accept' and effective != current:
                 if not member and db.execute('SELECT count(*) FROM members WHERE course_id=?', (row['course_id'],)).fetchone()[0] >= 100:
-                    raise HTTPException(422, 'В категории уже 100 участников.')
+                    raise HTTPException(422, 'В папке уже 100 участников.')
                 db.execute("UPDATE courses SET workspace='shared' WHERE id=?", (row['course_id'],))
                 if not member:
                     db.execute('INSERT INTO members VALUES (?,?,?)', (row['course_id'], user_id, row['role']))
@@ -530,11 +530,11 @@ def create_app(settings: Settings | None = None):
             if not member:
                 raise HTTPException(404, 'Не удалось добавить участника. Проверьте email: пользователь должен зарегистрироваться и подтвердить его.')
             if member['id'] == user_id:
-                raise HTTPException(409, 'Вы уже владелец категории.')
+                raise HTTPException(409, 'Вы уже владелец папки.')
             if db.execute('SELECT 1 FROM members WHERE course_id=? AND user_id=?', (course_id, member['id'])).fetchone():
                 raise HTTPException(409, 'Участник уже добавлен.')
             if db.execute('SELECT count(*) FROM members WHERE course_id=?', (course_id,)).fetchone()[0] >= 100:
-                raise HTTPException(422, 'Не более 100 участников категории.')
+                raise HTTPException(422, 'Не более 100 участников папки.')
             db.execute("UPDATE courses SET workspace='shared' WHERE id=?", (course_id,))
             db.execute('INSERT INTO members VALUES (?,?,?)', (course_id, member['id'], role))
         return {'ok': True}
@@ -559,7 +559,7 @@ def create_app(settings: Settings | None = None):
                 db.execute("""UPDATE jobs SET
                     completed_at=CASE WHEN status IN ('queued','waiting_generation') THEN ? ELSE completed_at END,
                     status=CASE WHEN status IN ('queued','waiting_generation') THEN 'cancelled' ELSE status END,
-                    error_code='ACCESS_REVOKED',error='Права на запись в категорию отозваны.'
+                    error_code='ACCESS_REVOKED',error='Права на запись в папку отозваны.'
                     WHERE course_id=? AND created_by=? AND status NOT IN ('failed','ready','cancelled')""",
                     (now(), course_id, member_id))
                 for row in cancelled:
@@ -649,7 +649,7 @@ def create_app(settings: Settings | None = None):
             if removed and db.execute("""SELECT 1 FROM assets WHERE course_id=?
                 AND coalesce(created_by,?)!=? AND id IN (SELECT value FROM json_each(?))""",
                 (note['course_id'], course['owner_id'], user_id, json.dumps(sorted(removed)))).fetchone():
-                raise HTTPException(403, 'Удалить вложение из заметки может его автор или владелец категории.')
+                raise HTTPException(403, 'Удалить вложение из заметки может его автор или владелец папки.')
 
         check_note_quota(db, note['course_id'], markdown, replacing=note_id)
         editor = note['updated_by'] or (note['created_by'] if revision == 1 else None)
@@ -719,7 +719,7 @@ def create_app(settings: Settings | None = None):
 
     def folder_parts(path):
         if not isinstance(path, str) or len(path) > 250 or any(ord(c) < 32 for c in path):
-            raise HTTPException(422, 'Введите название категории длиной до 250 символов.')
+            raise HTTPException(422, 'Введите название папки длиной до 250 символов.')
         parts = [part.strip() for part in path.split('/')] if path.strip() else []
         if len(parts) > 6 or any(not part or len(part) > 60 or part in ('.', '..') for part in parts):
             raise HTTPException(422, 'До 6 вложенных уровней, до 60 символов в названии.')
@@ -727,7 +727,7 @@ def create_app(settings: Settings | None = None):
 
     def check_folder(db, root, path):
         if path and not db.execute('SELECT 1 FROM category_folders WHERE course_id=? AND path=?', (root, path)).fetchone():
-            raise HTTPException(404, 'Категория не найдена.')
+            raise HTTPException(404, 'Папка не найдена.')
 
     def ensure_folders(db, root, parts):
         for depth in range(1, len(parts) + 1):
@@ -735,7 +735,7 @@ def create_app(settings: Settings | None = None):
             if db.execute('SELECT 1 FROM category_folders WHERE course_id=? AND path=?', (root, path)).fetchone():
                 continue
             if db.execute('SELECT count(*) FROM category_folders WHERE course_id=?', (root,)).fetchone()[0] >= 500:
-                raise HTTPException(409, 'Достигнут предел вложенных категорий.')
+                raise HTTPException(409, 'Достигнут предел вложенных папок.')
             db.execute('INSERT INTO category_folders(course_id,path) VALUES (?,?)', (root, path))
 
     @app.post('/api/courses/{course_id}/folders', status_code=201)
@@ -750,7 +750,7 @@ def create_app(settings: Settings | None = None):
             access(db, course_id, user_id, write=True)
             check_folder(db, course_id, parent)
             if db.execute('SELECT 1 FROM category_folders WHERE course_id=? AND path=?', (course_id, path)).fetchone():
-                raise HTTPException(409, 'Категория с таким названием уже существует.')
+                raise HTTPException(409, 'Папка с таким названием уже существует.')
             ensure_folders(db, course_id, parts)
         return {'path': path}
 
@@ -759,10 +759,10 @@ def create_app(settings: Settings | None = None):
         path = body.get('path', '')
         remove_level = body.get('operation') == 'remove-level'
         if body.get('operation') not in ('rename', 'remove-level') or not isinstance(path, str):
-            raise HTTPException(422, 'Выберите действие и категорию.')
+            raise HTTPException(422, 'Выберите действие и папку.')
         name = body.get('name')
         if not remove_level and (not isinstance(name, str) or not name.strip() or (path and '/' in name)):
-            raise HTTPException(422, 'Введите корректное название категории.')
+            raise HTTPException(422, 'Введите корректное название папки.')
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             course, _ = access(db, course_id, user_id, owner=True)
@@ -772,7 +772,7 @@ def create_app(settings: Settings | None = None):
                 title = name.strip()
                 titles = db.execute('SELECT title FROM courses WHERE owner_id=? AND id!=?', (course['owner_id'], course_id))
                 if any(row['title'].casefold() == title.casefold() for row in titles):
-                    raise HTTPException(409, 'Категория с таким названием уже существует.')
+                    raise HTTPException(409, 'Папка с таким названием уже существует.')
                 db.execute('UPDATE courses SET title=? WHERE id=?', (title, course_id))
                 return {'path': ''}
             check_folder(db, course_id, path)
@@ -789,7 +789,7 @@ def create_app(settings: Settings | None = None):
                     continue
                 folder_parts(new)
                 if new in others:
-                    raise HTTPException(409, 'В родительской категории уже есть подкатегория с таким названием.')
+                    raise HTTPException(409, 'В родительской папке уже есть подпапка с таким названием.')
             # Process parents first when lifting a level, including repeated names A/A.
             for old, new in mapping.items():
                 if remove_level and old == path:
@@ -830,9 +830,9 @@ def create_app(settings: Settings | None = None):
                        'У заметки нет предыдущих версий. ')
             messages.append(history + 'При переносе участникам станут доступны вложения и материалы задания.')
         elif access_changes:
-            messages.append('Перемещённая ветка получит права доступа категории назначения. Это касается истории, вложений и заданий.')
+            messages.append('Перемещённая ветка получит права доступа папки назначения. Это касается истории, вложений и заданий.')
             if not path:
-                messages.append('Вместе с корневой категорией переместятся все её файлы, даже если они отсутствуют в сохранённых заметках.')
+                messages.append('Вместе с корневой папкой переместятся все её файлы, даже если они отсутствуют в сохранённых заметках.')
         owner = db.execute('SELECT name FROM users WHERE id=?', (target['owner_id'],)).fetchone()[0]
         editors = sum(role == 'editor' for _, role in target_members)
         messages.append(f'Владелец — {owner}. Редакторов — {editors}, читателей — {len(target_members) - editors}.')
@@ -842,7 +842,7 @@ def create_app(settings: Settings | None = None):
             remaining = 'без лимита активаций' if limit is None else f"осталось активаций — {limit - target_invite['uses']}"
             messages.append(f'Доступ по ссылке — {role}, {remaining}.')
         if invite_ends:
-            messages.append('Пригласительная ссылка исходной категории перестанет действовать.')
+            messages.append('Пригласительная ссылка исходной папки перестанет действовать.')
         snapshot = (source['id'], path, target['id'], parent, source['workspace'], target['workspace'],
                     source_members, target_members, source_invite, target_invite, source['owner_id'], target['owner_id'],
                     (note['id'], note['revision']) if note else None)
@@ -859,9 +859,9 @@ def create_app(settings: Settings | None = None):
         target_id = body.get('courseId')
         promote = 'courseId' in body and target_id is None
         if not promote and (not isinstance(target_id, str) or not target_id):
-            raise HTTPException(422, 'Выберите категорию назначения.')
+            raise HTTPException(422, 'Выберите папку назначения.')
         if promote and (not path or parent):
-            raise HTTPException(422, 'Выберите вложенную категорию для переноса в корень библиотеки.')
+            raise HTTPException(422, 'Выберите подпапку для переноса в корень библиотеки.')
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             source, _ = access(db, course_id, user_id, owner=True)
@@ -875,9 +875,9 @@ def create_app(settings: Settings | None = None):
             check_folder(db, target_id, parent)
             same_course = target_id == course_id
             if same_course and inside_branch(parent, path):
-                raise HTTPException(422, 'Категорию нельзя вложить в саму себя или в её подкатегорию.')
+                raise HTTPException(422, 'Папку нельзя вложить в саму себя или в её подпапку.')
             if '/' in name:
-                raise HTTPException(422, 'Перед переносом уберите косую черту из названия категории.')
+                raise HTTPException(422, 'Перед переносом уберите косую черту из названия папки.')
             destination = '' if promote else '/'.join(filter(None, [parent, name]))
             if same_course and destination == path:
                 return {'courseId': target_id, 'path': path}
@@ -891,12 +891,12 @@ def create_app(settings: Settings | None = None):
             if same_course:
                 target_paths.difference_update(folders)
             if len(target_paths) + len(folders) - int(promote) > 500:
-                raise HTTPException(409, 'Достигнут предел вложенных категорий.')
+                raise HTTPException(409, 'Достигнут предел вложенных папок.')
             locations = {old: '/'.join(filter(None, [destination, old[len(path):].lstrip('/')])) for old in folders}
             for new in locations.values():
                 folder_parts(new)
                 if new in target_paths:
-                    raise HTTPException(409, 'В категории назначения уже есть подкатегория с таким названием.')
+                    raise HTTPException(409, 'В папке назначения уже есть подпапка с таким названием.')
 
             note_paths = {row['id']: row['category'] for row in db.execute(
                 """SELECT n.id,coalesce(c.path,'') AS category FROM notes n
@@ -917,7 +917,7 @@ def create_app(settings: Settings | None = None):
                         if row['status'] in ('acquiring', 'transcribing', 'preparing', 'generating') or payload.get('videoArchive') == 'processing':
                             raise HTTPException(409, 'В этой ветке обрабатываются материалы. Повторите перенос после завершения обработки.')
                         if row['status'] in ('queued', 'waiting_generation') and row['created_by'] not in writers:
-                            raise HTTPException(409, 'Автор задания в очереди не может писать в категорию назначения. Дождитесь завершения задания.')
+                            raise HTTPException(409, 'Автор задания в очереди не может писать в папку назначения. Дождитесь завершения задания.')
                     moves.append((row, payload, locations.get(old, destination)))
 
             replacements = {}
@@ -970,10 +970,10 @@ def create_app(settings: Settings | None = None):
             note, source, source_role = note_for_edit(db, note_id, user_id)
             target_id = body.get('courseId', source['id'])
             if not isinstance(target_id, str) or not target_id:
-                raise HTTPException(422, 'Выберите категорию.')
+                raise HTTPException(422, 'Выберите папку.')
             if target_id != source['id']:
                 if source_role != 'owner' and note['created_by'] != user_id:
-                    raise HTTPException(403, 'Перенести заметку в другую категорию может её автор или владелец исходной категории.')
+                    raise HTTPException(403, 'Перенести заметку в другую папку может её автор или владелец исходной папки.')
                 target, target_role = access(db, target_id, user_id, write=True)
                 check_folder(db, target_id, path)
                 change = category_access_confirmation(db, source, target, '', path, note)
@@ -1172,25 +1172,25 @@ def create_app(settings: Settings | None = None):
         used_before = before['stored'] + before['reserved']
         used_after = after['stored'] + after['reserved']
         if used_after > max(used_before, settings.user_quota):
-            raise HTTPException(507, {'code': 'STORAGE_QUOTA', 'message': 'В категории назначения недостаточно места для вложений.'})
+            raise HTTPException(507, {'code': 'STORAGE_QUOTA', 'message': 'В папке назначения недостаточно места для вложений.'})
         if target_role == 'editor' and editor_usage(db, owner)[1] > max(editor_before, settings.user_quota * editor_percent // 100):
-            raise HTTPException(507, {'code': 'STORAGE_QUOTA', 'message': 'Лимит загрузок редакторов в категории назначения исчерпан.'})
+            raise HTTPException(507, {'code': 'STORAGE_QUOTA', 'message': 'Лимит загрузок редакторов в папке назначения исчерпан.'})
         if changes_owner and db.execute("""SELECT coalesce(sum(r.size),0) FROM note_revisions r
             JOIN notes n ON n.id=r.note_id JOIN courses c ON c.id=n.course_id WHERE c.owner_id=?""",
                                         (owner,)).fetchone()[0] > 25 * 1024 * 1024:
-            raise HTTPException(507, 'В категории назначения недостаточно места для истории заметки.')
+            raise HTTPException(507, 'В папке назначения недостаточно места для истории заметки.')
 
     @app.put('/api/courses/{course_id}/icon')
     def course_icon(course_id: str, body: dict, user_id=Depends(user)):
         icon = body.get('icon')
         if icon not in ('folder', 'book', 'code', 'science', 'math', 'music'):
-            raise HTTPException(422, 'Выберите значок категории.')
+            raise HTTPException(422, 'Выберите значок папки.')
         with connect(settings) as db:
             db.execute('BEGIN IMMEDIATE')
             access(db, course_id, user_id, owner=True)
             path = body.get('path', '')
             if not isinstance(path, str):
-                raise HTTPException(422, 'Неверная категория.')
+                raise HTTPException(422, 'Неверная папка.')
             if path:
                 check_folder(db, course_id, path)
                 db.execute('UPDATE category_folders SET icon=? WHERE course_id=? AND path=?', (icon, course_id, path))
@@ -1361,7 +1361,7 @@ def create_app(settings: Settings | None = None):
                 db.execute('BEGIN IMMEDIATE')
                 current_note = entity(db, 'notes', note_id, user_id, write=True)
                 if current_note['course_id'] != course_id:
-                    raise HTTPException(409, 'Категория изменилась во время загрузки. Проверьте назначение.')
+                    raise HTTPException(409, 'Папка изменилась во время загрузки. Проверьте назначение.')
                 check_quota(db, user_id, course_id, uploads=(item,))
                 save_upload(db, course_id, note_id, None, item, user_id)
         except BaseException:
@@ -1429,7 +1429,7 @@ def create_app(settings: Settings | None = None):
         if needed > 0 and needed > available:
             free_text, needed_text = (f'{size / 1024**2:.1f}'.replace('.', ',') for size in (available, needed))
             message = (f'В хранилище осталось {free_text} МБ. Для загрузки нужно {needed_text} МБ.'
-                       if charged == user_id else 'В хранилище владельца этой категории недостаточно места.')
+                       if charged == user_id else 'В хранилище владельца этой папки недостаточно места.')
             raise HTTPException(507, {'code': 'STORAGE_QUOTA', 'message': message})
         if usage['temporary'] + temporary > settings.user_quota:
             raise HTTPException(507, 'Дождитесь расшифровки загруженных записей и попробуйте снова.')
@@ -1441,7 +1441,7 @@ def create_app(settings: Settings | None = None):
         if charged != user_id and needed:
             percent, used = editor_usage(db, charged)
             if used + needed > settings.user_quota * percent // 100:
-                raise HTTPException(507, {'code': 'STORAGE_QUOTA', 'message': 'Лимит загрузок редакторов в этой категории исчерпан.'})
+                raise HTTPException(507, {'code': 'STORAGE_QUOTA', 'message': 'Лимит загрузок редакторов в этой папке исчерпан.'})
         total = storage_usage(db)
         physical = sum(upload_charge(db, settings, item) for item in uploads) + reserve + temporary
         if physical and sum(total) + physical > settings.total_quota:
@@ -1596,7 +1596,7 @@ def create_app(settings: Settings | None = None):
 
     def check_note_quota(db, course_id, markdown=None, replacing=None, usage=None):
         if not (usage or NoteUsage.read(db, course_id, replacing)).reserve(markdown):
-            raise HTTPException(507, {'code': 'NOTE_QUOTA', 'message': 'Лимит заметок владельца категории исчерпан. Удалите ненужные заметки.'})
+            raise HTTPException(507, {'code': 'NOTE_QUOTA', 'message': 'Лимит заметок владельца папки исчерпан. Удалите ненужные заметки.'})
 
     @app.get('/api/courses/{course_id}/generation-capacity')
     def generation_capacity(course_id: str, key: UUID4 | None = None, provider: GenerationProviderId | None = None,
@@ -1792,7 +1792,7 @@ def create_app(settings: Settings | None = None):
     def reusable_materials(db, body, user_id):
         source = entity(db, 'jobs', body.reuseJobId, user_id, write=True)
         if source['course_id'] != body.courseId:
-            raise HTTPException(422, 'Сохраните новый конспект в категории исходных материалов.')
+            raise HTTPException(422, 'Сохраните новый конспект в папке исходных материалов.')
         job = job_json(source)
         if job['errorCode'] in ('INVALID_PDF', 'PDF_PAGE_LIMIT', 'PDF_TEXT_LIMIT', 'TEXT_MISSING'):
             raise HTTPException(409, 'Проверьте исходные материалы и добавьте их заново.')
@@ -1951,17 +1951,17 @@ def create_app(settings: Settings | None = None):
             if db.execute('SELECT 1 FROM imports WHERE user_id=? AND digest=?', (user_id, digest)).fetchone():
                 return {'imported': 0}
             if db.execute('SELECT count(*) FROM courses WHERE owner_id=?', (user_id,)).fetchone()[0] + len(courses) > 100:
-                raise HTTPException(422, 'Не более 100 собственных категорий.')
+                raise HTTPException(422, 'Не более 100 собственных папок.')
             mapping = {}
             for c in courses:
                 if not isinstance(c, dict) or not isinstance(c.get('id'), str) or not c['id'] or c['id'] in mapping:
-                    raise HTTPException(422, 'Некорректный или повторный идентификатор категории.')
+                    raise HTTPException(422, 'Некорректный или повторный идентификатор папки.')
                 try:
                     data = CourseInput(title=c.get('title', ''), workspace='personal')
                     if not data.title.strip():
                         raise ValueError()
                 except ValueError:
-                    raise HTTPException(422, 'Некорректное название импортируемой категории.') from None
+                    raise HTTPException(422, 'Некорректное название импортируемой папки.') from None
                 try:
                     root = insert_course(db, data.title.strip(), 'personal', user_id)
                 except HTTPException as error:
@@ -1978,7 +1978,7 @@ def create_app(settings: Settings | None = None):
                 mapping[c['id']] = root
                 paths = c.get('folders', [])
                 if not isinstance(paths, list) or len(paths) > 500:
-                    raise HTTPException(422, 'Проверьте список подкатегорий.')
+                    raise HTTPException(422, 'Проверьте список подпапок.')
                 for path in paths:
                     ensure_folders(db, root, folder_parts(path))
             usage = NoteUsage.read(db, next(iter(mapping.values()))) if mapping else None
@@ -1992,7 +1992,7 @@ def create_app(settings: Settings | None = None):
                 except ValueError:
                     raise HTTPException(422, 'Некорректное название или Markdown заметки.') from None
                 if not data.courseId:
-                    raise HTTPException(422, 'У заметки отсутствует категория.')
+                    raise HTTPException(422, 'У заметки отсутствует папка.')
                 check_note_quota(db, data.courseId, data.markdown, usage=usage)
                 parts = folder_parts(n.get('category', ''))
                 ensure_folders(db, data.courseId, parts)
@@ -2049,7 +2049,7 @@ def create_app(settings: Settings | None = None):
             db.execute('BEGIN IMMEDIATE')
             note, _, role = note_for_edit(db, note_id, user_id)
             if role != 'owner' and note['created_by'] != user_id:
-                raise HTTPException(403, 'Удалить заметку может её автор или владелец категории.')
+                raise HTTPException(403, 'Удалить заметку может её автор или владелец папки.')
             db.execute('DELETE FROM notes WHERE id=?', (note_id,))
             for asset in db.execute('SELECT * FROM assets WHERE note_id=?', (note_id,)).fetchall():
                 if (role != 'owner' and asset['created_by'] != user_id) or note_asset_reference(db, asset['course_id'], asset['id']):

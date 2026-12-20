@@ -40,7 +40,7 @@ export function IconPicker({ course, path = '' }: { course: Course; path?: strin
   }
   return <>
     <button className="edit-category-symbol" onClick={() => { setError(''); setOpen(true) }}><Pencil size={12}/>Сменить значок</button>
-    <Dialog open={open} onOpenChange={setOpen} title="Значок категории" description={[course.title,path].filter(Boolean).join(' › ')}>
+    <Dialog open={open} onOpenChange={setOpen} title="Значок папки" description={[course.title,path].filter(Boolean).join(' › ')}>
       <div className="course-symbols">{Object.entries(symbols).map(([id, [Icon, label]]) =>
         <Button variant="outline" key={id} aria-pressed={id === symbolFor(course,path)} disabled={pending} onClick={() => void choose(id)}>
           <Icon size={18}/>{label}
@@ -83,7 +83,7 @@ export function NoteActions({ note, course, children, tableRow, toolbar }: NoteA
     try {
       const [id, ...parts] = destination.split('/')
       const target = destinations.find(item => item.id === id)
-      if (!target) throw new Error('Категория назначения недоступна.')
+      if (!target) throw new Error('Папка назначения недоступна.')
       await mover.move(note, target, parts.join('/'))
       setMoveOpen(false)
     } catch (e) { setError((e as Error).message) }
@@ -102,7 +102,7 @@ export function NoteActions({ note, course, children, tableRow, toolbar }: NoteA
       <Button asChild variant="ghost" size="sm"><Link to={url}>Открыть</Link></Button>
       {writable && <Button asChild variant="ghost" size="sm"><Link to={url + '/edit'}>Редактировать</Link></Button>}
       <NoteExportLinks id={note.id}/>
-      {canMove && <Button variant="ghost" size="sm" onClick={chooseCategory}>Переместить в категорию</Button>}
+      {canMove && <Button variant="ghost" size="sm" onClick={chooseCategory}>Переместить в папку</Button>}
       {canDeleteNote(course, note, session.user?.id) && <Button variant="ghost" size="sm" className="danger-action" onClick={() => void deleteNote()}>Удалить заметку</Button>}
     </ActionMenu>
     {moveOpen && <Dialog open={moveOpen} onOpenChange={open => { if (!saving) setMoveOpen(open) }} title="Переместить заметку" description={note.title}>
@@ -170,20 +170,27 @@ export function childFolders(root: Course, parent: string) {
 export type CategoryAction = 'rename' | 'remove-level' | 'delete' | 'access'
 export type ManageCategory = (course: Course, path: string, action: CategoryAction) => void
 
-export function CategoryMenu({ course, path = '', label, manage, children }: {
-  course: Course; path?: string; label: string; manage: ManageCategory; children?: ReactNode
+export function CategoryMenu({ course, path = '', label, manage, startNew, addFolder }: {
+  course: Course; path?: string; label: string; manage: ManageCategory
+  startNew?: (id: string, path: string) => void; addFolder?: (root: Course, path: string) => void
 }) {
   const mover = useNoteMove()
   return <ActionMenu label={label}>
-    {children}
-    {children && <Button size="sm" variant="ghost" onClick={() => manage(course,path,'access')}>Доступ</Button>}
+    {startNew && addFolder && <>
+      <Button asChild size="sm" variant="ghost"><Link to={folderLink(course.id,path)}>Открыть папку</Link></Button>
+      {course.role !== 'viewer' && <>
+        <Button size="sm" variant="ghost" onClick={() => startNew(course.id,path)}>Добавить заметку</Button>
+        {path.split('/').length < 6 && <Button size="sm" variant="ghost" onClick={() => addFolder(course,path)}>Создать подпапку</Button>}
+      </>}
+      <Button size="sm" variant="ghost" onClick={() => manage(course,path,'access')}>Доступ</Button>
+    </>}
     {course.role === 'owner' && <>
       <Button size="sm" variant="ghost" onClick={() => manage(course,path,'rename')}>Переименовать</Button>
       {mover.canRelocate({ course, path }) &&
-        <Button size="sm" variant="ghost" onClick={() => mover.chooseCategory({ course, path })}>Переместить категорию</Button>}
+        <Button size="sm" variant="ghost" onClick={() => mover.chooseCategory({ course, path })}>Переместить папку</Button>}
       {path
         ? <Button size="sm" variant="ghost" onClick={() => manage(course,path,'remove-level')}>Объединить с родителем</Button>
-        : <Button size="sm" variant="ghost" className="danger-action" onClick={() => manage(course,path,'delete')}>Удалить категорию</Button>}
+        : <Button size="sm" variant="ghost" className="danger-action" onClick={() => manage(course,path,'delete')}>Удалить папку</Button>}
     </>}
   </ActionMenu>
 }
@@ -205,13 +212,7 @@ export function DirectoryRow({ course, path = '', count, manage, startNew, addFo
         {!path && course.workspace === 'shared' && <small id={'audience-' + course.id} aria-hidden="true" className="shared-label">{courseAudience(course)}</small>}
       </span></Link>
       <span>{plural(count,['заметка','заметки','заметок'])}</span>
-      <CategoryMenu label={'Действия: ' + name} course={course} path={path} manage={manage}>
-        <Button asChild size="sm" variant="ghost"><Link to={folderLink(course.id,path)}>Открыть категорию</Link></Button>
-        {course.role !== 'viewer' && <>
-          <Button size="sm" variant="ghost" onClick={() => startNew(course.id,path)}>Добавить заметку</Button>
-          {path.split('/').length < 6 && <Button size="sm" variant="ghost" onClick={() => addFolder(course,path)}>Создать подкатегорию</Button>}
-        </>}
-      </CategoryMenu>
+      <CategoryMenu label={'Действия: ' + name} course={course} path={path} manage={manage} startNew={startNew} addFolder={addFolder}/>
     </CategoryDropArea>
     {children}
   </div>
@@ -240,13 +241,7 @@ function FolderBranch({ course, index, search, selected, addFolder, startNew, ma
     }}>
       <button className="tree-toggle" aria-label={(expanded ? 'Свернуть ' : 'Развернуть ') + name} aria-expanded={expanded} onClick={() => search ? setHiddenFor(expanded ? search : '') : setOpened(!opened)}>{expanded ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}</button>
       <Link draggable={false} to={folderLink(course.id,path)} className="course-tree-link" aria-current={current ? 'page' : undefined} title={name}><CourseIcon course={course} path={path} open={expanded}/><span>{name}</span></Link>
-      <CategoryMenu label={'Действия: ' + name} course={course} path={path} manage={manage}>
-        <Button asChild size="sm" variant="ghost"><Link to={folderLink(course.id,path)}>Открыть категорию</Link></Button>
-        {course.role !== 'viewer' && <>
-          <Button size="sm" variant="ghost" onClick={() => startNew(course.id,path)}>Добавить заметку</Button>
-          {path.split('/').length < 6 && <Button size="sm" variant="ghost" onClick={() => addFolder(course,path)}>Создать подкатегорию</Button>}
-        </>}
-      </CategoryMenu>
+      <CategoryMenu label={'Действия: ' + name} course={course} path={path} manage={manage} startNew={startNew} addFolder={addFolder}/>
     </CategoryDropArea>
     {expanded && <div className="tree-children"><NoteBranches course={course} index={index} search={search} selected={selected} addFolder={addFolder} startNew={startNew} manage={manage} parent={path}/></div>}
   </div>

@@ -46,7 +46,7 @@ test('import selected Markdown files into a subcategory with preview, recovery a
   await page.getByRole('button', { name: 'Импортировать 1 файл' }).click()
   await expect(page.getByRole('heading', { name: 'Эти заметки уже есть' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Планировщик' })).toHaveAttribute('href', target!)
-  await page.getByRole('link', { name: 'Перейти в категорию' }).click()
+  await page.getByRole('link', { name: 'Перейти в папку' }).click()
   await expect(page.getByRole('main').getByRole('link', { name: 'Планировщик', exact: true })).toHaveCount(1)
 })
 
@@ -72,7 +72,7 @@ test('import from an empty library after dropping a file and creating a destinat
   await expect(page.getByLabel('Название заметки')).toHaveValue('Готовая лекция')
   const submit = page.getByRole('button', { name: 'Импортировать 1 файл' })
   await expect(submit).toBeDisabled()
-  await page.getByLabel('Новая личная категория').fill('Лекции')
+  await page.getByLabel('Новая личная папка').fill('Лекции')
   await page.getByRole('button', { name: 'Создать', exact: true }).click()
   await expect(page.getByLabel('Куда сохранить')).toBeVisible()
   await submit.click()

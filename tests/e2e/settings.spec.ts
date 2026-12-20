@@ -135,12 +135,12 @@ test('OpenAI API connection from a video draft preserves attachments and submits
 
 test('course access is explicit at creation, and search includes an empty course', async ({page, accounts}) => {
   await signIn(page, accounts.author)
-  const title = 'Совместная категория по анализу'
-  await page.locator('.desktop-sidebar').getByRole('button', {name:'Создать категорию', exact:true}).click()
+  const title = 'Совместная папка по анализу'
+  await page.locator('.desktop-sidebar').getByRole('button', {name:'Создать папку', exact:true}).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('только вам')
-  await dialog.getByLabel('Название категории').fill(title)
-  await dialog.getByRole('button', {name:'Создать категорию'}).click()
+  await dialog.getByLabel('Название папки').fill(title)
+  await dialog.getByRole('button', {name:'Создать папку'}).click()
   await expect(page.getByRole('heading', {name:title})).toBeVisible()
   await expect(page.getByRole('button', {name:'Доступ', exact:true})).toBeVisible()
   const search = page.getByLabel('Поиск по библиотеке')
@@ -149,12 +149,12 @@ test('course access is explicit at creation, and search includes an empty course
   await page.getByRole('main').getByRole('link', {name:title}).click()
   const tree = page.locator('.desktop-sidebar').getByRole('link',{name:title,exact:true})
   await tree.click({button:'right'})
-  await expect(page.locator('.desktop-sidebar').getByRole('button',{name:'Удалить категорию',exact:true})).toBeVisible()
+  await expect(page.locator('.desktop-sidebar').getByRole('button',{name:'Удалить папку',exact:true})).toBeVisible()
   await capture(page, 'course-menu-1440')
   await page.keyboard.press('Escape')
   await page.getByLabel('Скрыть проводник',{exact:true}).click()
   await capture(page, 'collapsed-sidebar-1440')
-  await page.getByRole('button',{name:'Развернуть панель категорий'}).click()
+  await page.getByRole('button',{name:'Развернуть панель папок'}).click()
   await expect(tree).toBeVisible()
   await page.getByRole('button',{name:'Доступ',exact:true}).click()
   await page.getByRole('button',{name:'Создать ссылку'}).click()
@@ -166,7 +166,7 @@ test('course access is explicit at creation, and search includes an empty course
   await page.getByRole('button',{name:'Войти',exact:true}).click()
   await page.getByRole('button',{name:'Принять приглашение'}).click()
   await expect(page.getByRole('heading',{name:title})).toBeVisible()
-  await expect(page.getByRole('button',{name:'Действия категории',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'Действия папки',exact:true})).toHaveCount(0)
 })
 
 test('storage filters unused files and presents the editor quota without highlighting navigation', async ({ page, accounts }) => {
@@ -233,7 +233,7 @@ test('dismissing the invitation dialog keeps the link usable and grants no acces
   const guest = await browser.newPage({ baseURL: process.env.TEST_BASE_URL, viewport: { width: 320, height: 600 } })
   try {
     await signIn(guest, accounts.reader)
-    const dialog = guest.getByRole('dialog', { name: 'Приглашение в категорию' })
+    const dialog = guest.getByRole('dialog', { name: 'Приглашение в папку' })
     for (const dismiss of [
       () => dialog.getByRole('button', { name: 'Отклонить' }).click(),
       () => guest.keyboard.press('Escape'),
@@ -264,7 +264,7 @@ test('sidebar invitations persist across sessions, count activations and respect
   const id = await createCourse(page.request, title)
   await page.reload()
   const sidebar = page.locator('.desktop-sidebar')
-  const access = page.getByRole('dialog', { name: 'Доступ к категории' })
+  const access = page.getByRole('dialog', { name: 'Доступ к папке' })
   const openAccess = async () => {
     await sidebar.getByRole('link', {name:title, exact:true}).click({button:'right'})
     await sidebar.getByRole('button', {name:'Доступ', exact:true}).click()
@@ -290,7 +290,7 @@ test('sidebar invitations persist across sessions, count activations and respect
     await guest.goto(link)
     const existing = guest.getByRole('dialog', { name: 'У вас уже есть доступ' })
     await expect(existing.getByRole('button', { name: 'Отклонить' })).toHaveCount(0)
-    await existing.getByRole('button', { name: 'Открыть категорию' }).click()
+    await existing.getByRole('button', { name: 'Открыть папку' }).click()
     await expect(guest).toHaveURL('/courses/' + id)
     await guest.request.post('/api/auth/logout', {headers})
     await signIn(guest,accounts.reader)

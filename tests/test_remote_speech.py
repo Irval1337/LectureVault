@@ -300,7 +300,7 @@ def test_no_access_or_partial_cache_sharing_across_users_and_courses(scenario):
     assert s.run()['errorCode'] == 'STT_RESPONSE' and s.calls == [1, 2, 1, 2]
     login(s.client)
     shared_course = s.course
-    s.course = course(s.client, title='Другая категория')
+    s.course = course(s.client, title='Другая папка')
     s.start()
     s.responses = [reject]
     assert s.run()['status'] == 'failed' and s.calls[-1] == 1

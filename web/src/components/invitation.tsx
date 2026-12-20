@@ -53,7 +53,7 @@ export function Invitation() {
   }
 
   return <Dialog open focusTitle onOpenChange={open => { if (!open) dismiss() }} className="invitation-dialog"
-    title={hasAccess ? 'У вас уже есть доступ' : 'Приглашение в категорию'} description="">
+    title={hasAccess ? 'У вас уже есть доступ' : 'Приглашение в папку'} description="">
     {!course && !error && <Loading label="Проверяем приглашение" />}
     {course && <div className="invitation-category" aria-live="polite">
       <span className="folder-symbol" aria-hidden="true"><Folder /></span>
@@ -66,7 +66,7 @@ export function Invitation() {
     {course ? <div className="dialog-actions">
       {!hasAccess && <Button variant="outline" disabled={busy} onClick={dismiss}>Отклонить</Button>}
       <Button className="relative" disabled={busy} aria-busy={busy} onClick={() => void accept()}>
-        <span className={busy ? 'opacity-0' : undefined}>{hasAccess ? 'Открыть категорию' : 'Принять приглашение'}</span>
+        <span className={busy ? 'opacity-0' : undefined}>{hasAccess ? 'Открыть папку' : 'Принять приглашение'}</span>
         {busy && <LoaderCircle className="spin absolute" size={16} aria-hidden="true" />}
       </Button>
     </div> : error && <div className="dialog-actions"><Button onClick={dismiss}>Понятно</Button></div>}

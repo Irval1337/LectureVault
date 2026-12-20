@@ -45,7 +45,7 @@ export function advanceQueue(previous: AppState, now: number): AppState {
     const course = state.courses.find(c => c.id === active!.courseId)
     const demoFailure = active.sourceType === 'url' && new URL(active.sourceName).hostname === 'error.example' && active.attempt === 0
     if (!course || demoFailure) {
-      state = { ...state, jobs: state.jobs.map(j => j.id === active!.id ? { ...j, status: 'failed', completedAt: cursor, error: course ? 'Демонстрационная ошибка источника. Нажмите «Повторить», чтобы продолжить демо.' : 'Категория больше недоступна.' } : j) }
+      state = { ...state, jobs: state.jobs.map(j => j.id === active!.id ? { ...j, status: 'failed', completedAt: cursor, error: course ? 'Демонстрационная ошибка источника. Нажмите «Повторить», чтобы продолжить демо.' : 'Папка больше недоступна.' } : j) }
     } else {
       const noteId = `note-${active.id}`
       const note: Note = { id: noteId, courseId: active.courseId, title: active.title, markdown: buildMockMarkdown(active), createdAt: cursor, jobId: active.id }
@@ -59,7 +59,7 @@ export function parseState(raw: string | null): AppState {
   if (!raw) return initialState()
   const state = JSON.parse(raw) as AppState
   if (state.version !== 1 || !Array.isArray(state.courses) || !Array.isArray(state.notes) || !Array.isArray(state.jobs) || !Array.isArray(state.expandedCourses)) throw new Error('Неверный формат библиотеки')
-  if (state.courses.some(c => typeof c.id !== 'string' || typeof c.title !== 'string' || !['personal', 'shared'].includes(c.workspace))) throw new Error('Неверный формат категорий')
+  if (state.courses.some(c => typeof c.id !== 'string' || typeof c.title !== 'string' || !['personal', 'shared'].includes(c.workspace))) throw new Error('Неверный формат папок')
   if (state.notes.some(n => typeof n.id !== 'string' || typeof n.title !== 'string' || typeof n.markdown !== 'string')) throw new Error('Неверный формат конспектов')
   if (state.jobs.some(j => typeof j.id !== 'string' || typeof j.title !== 'string' || typeof j.sourceName !== 'string' || !Object.hasOwn(STATUS_LABELS, j.status) || !['file', 'url'].includes(j.sourceType) || !Number.isFinite(j.createdAt) || (j.sourceType === 'url' && validateUrl(j.sourceName)))) throw new Error('Неверный формат очереди')
   return { ...state, readerTheme: state.readerTheme === 'light' ? 'light' : 'dark' }

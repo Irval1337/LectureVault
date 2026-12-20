@@ -194,7 +194,7 @@ test('video and dropped slides reach Whisper, the compatible API, Markdown and a
     await expect(usage.getByRole('link')).toHaveCount(1)
     await expect(usage.getByRole('link')).toHaveAttribute('href', notePath)
   }
-  await page.getByRole('combobox', { name: 'Категория', exact: true }).selectOption('')
+  await page.getByRole('combobox', { name: 'Папка', exact: true }).selectOption('')
   await expect(page).toHaveURL(/\/settings#storage/)
   await capture(page, 'storage-mobile')
   await page.setViewportSize({ width: 1440, height: 1000 })

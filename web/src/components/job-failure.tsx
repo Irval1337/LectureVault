@@ -24,7 +24,7 @@ function failureMessage(code?: string, message?: string) {
     case 'API_TIMEOUT': return 'Модель не ответила вовремя.'
     case 'SHARED_LIMIT': return 'Лимит бесплатной модели исчерпан.'
     case 'SHARED_UNAVAILABLE': return 'Бесплатная модель временно недоступна.'
-    case 'NOTE_QUOTA_RESULT': return 'Конспект готов, но в категории не хватает места.'
+    case 'NOTE_QUOTA_RESULT': return 'Конспект готов, но в папке не хватает места.'
     default: return message?.trim() || 'Не удалось выполнить задание.'
   }
 }

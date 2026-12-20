@@ -180,13 +180,13 @@ export default function MarkdownImportPage({ state }: { state: AppState }) {
     const existing = result.documents.length - imported
     return <section ref={resultPanel} tabIndex={-1} className="markdown-import markdown-import-result" aria-label="Результат импорта">
       <PageHeading title={imported ? 'Импорт завершён' : 'Эти заметки уже есть'} description={result.label}/>
-      <p role="status" className="import-result-message"><Check size={16}/>Добавлено {imported}{existing > 0 && ` · Уже в категории ${existing}`}</p>
+      <p role="status" className="import-result-message"><Check size={16}/>Добавлено {imported}{existing > 0 && ` · Уже в папке ${existing}`}</p>
       <ul className="import-results">{result.documents.map((document, index) => <li key={`${document.id}-${index}`}>
         <Link to={'/notes/' + document.id}><FileText size={18}/><span>{document.title}</span><ArrowRight size={15}/></Link>
-        {document.status === 'existing' && <span className="field-hint">Уже в категории</span>}
+        {document.status === 'existing' && <span className="field-hint">Уже в папке</span>}
       </li>)}</ul>
       <div className="import-result-actions">
-        <Button asChild variant="outline"><Link to={folderLink(result.courseId, result.category)}>Перейти в категорию</Link></Button>
+        <Button asChild variant="outline"><Link to={folderLink(result.courseId, result.category)}>Перейти в папку</Link></Button>
         <Button onClick={() => { setResult(undefined); setDocuments([]); setSelected(''); setIssues([]) }}>Импортировать ещё</Button>
       </div>
     </section>
@@ -200,18 +200,18 @@ export default function MarkdownImportPage({ state }: { state: AppState }) {
         <div className="import-destination-controls">
           <div className="import-select"><Folder size={17}/><select id="import-destination" value={validDestination ? destination : ''} disabled={busy}
             onChange={event => { setDestination(event.target.value); setError('') }}>
-            {!validDestination && <option value="" disabled>Выберите категорию</option>}
+            {!validDestination && <option value="" disabled>Выберите папку</option>}
             <CategoryOptions courses={writable}/>
           </select></div>
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setNewCategory(true)}>Новая категория</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setNewCategory(true)}>Новая папка</Button>
         </div>
-        {!validDestination && <p className="field-error" role="alert">Категория недоступна. Выберите новое место для импорта.</p>}
-        {course?.workspace === 'shared' && <p className="field-hint">Заметки будут доступны участникам общей категории.</p>}
+        {!validDestination && <p className="field-error" role="alert">Папка недоступна. Выберите новое место для импорта.</p>}
+        {course?.workspace === 'shared' && <p className="field-hint">Заметки будут доступны участникам общей папки.</p>}
       </>}
       {newCategory && <form onSubmit={createCategory} className="import-create-category">
-        <label className="field-label" htmlFor="import-category-name">Новая личная категория</label>
+        <label className="field-label" htmlFor="import-category-name">Новая личная папка</label>
         <div className="import-destination-controls">
-          <input id="import-category-name" value={categoryName} disabled={busy} maxLength={80} placeholder="Название категории" onChange={event => { setCategoryName(event.target.value); setCategoryError('') }} />
+          <input id="import-category-name" value={categoryName} disabled={busy} maxLength={80} placeholder="Название папки" onChange={event => { setCategoryName(event.target.value); setCategoryError('') }} />
           <Button type="submit" size="sm" variant="outline" disabled={busy || !categoryName.trim()}>Создать</Button>
           {writable.length > 0 && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setNewCategory(false); setCategoryError('') }}>Отмена</Button>}
         </div>
@@ -265,7 +265,7 @@ export default function MarkdownImportPage({ state }: { state: AppState }) {
 
       {error && <ErrorNotice message={error}/>}
       {documents.length > 0 && <div className="import-footer">
-        <p className="field-hint">Заметки с тем же названием и текстом в этой категории будут пропущены.</p>
+        <p className="field-hint">Заметки с тем же названием и текстом в этой папке будут пропущены.</p>
         <Button type="submit" disabled={busy || !validDestination || newCategory}>{saving ? 'Импортируем…' : `Импортировать ${count}`}</Button>
       </div>}
     </form>
